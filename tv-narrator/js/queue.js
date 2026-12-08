@@ -1,10 +1,10 @@
 // Narration priority queue. Synced cues outrank live AI lines; anything that
 // waited too long for a dialogue gap is dropped instead of spoken late.
 
-export const PRIORITY = { RESUME: 3, SYNC: 2, LIVE: 1 };
+export const PRIORITY = { RESUME: 4, ASK: 3, RECAP: 3, SYNC: 2, REMIND: 2, LIVE: 1 };
 
 export class NarrationQueue {
-  constructor({ maxItems = 6 } = {}) {
+  constructor({ maxItems = 24 } = {}) {
     this.items = [];
     this.maxItems = maxItems;
     this.seq = 0;

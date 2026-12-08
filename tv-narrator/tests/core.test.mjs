@@ -192,3 +192,10 @@ test('demo narrator stays quiet on silence', () => {
   const line = demoNarrate({ p90Db: -20, onsets: 3, dbStd: 12, zcr: 0.1, meanDb: -30 }, [], () => 0);
   assert.equal(line, 'A door slams shut behind her.');
 });
+
+import { splitSentences } from '../js/director.js';
+test('long text is split into sentence groups', () => {
+  const parts = splitSentences('One two three. Four five six! Seven eight nine? Ten.', 6);
+  assert.deepEqual(parts, ['One two three. Four five six!', 'Seven eight nine? Ten.']);
+  assert.deepEqual(splitSentences('No end punctuation here'), ['No end punctuation here']);
+});

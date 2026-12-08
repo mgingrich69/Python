@@ -5,7 +5,7 @@
 
 import { NarrationQueue, PRIORITY } from './queue.js';
 
-export const TTL_MS = { SYNC: 6000, LIVE: 8000, RESUME: 8000 };
+export const TTL_MS = { SYNC: 6000, LIVE: 8000, RESUME: 8000, ASK: 30000, RECAP: 180000, REMIND: 15000 };
 const MAX_RESUMES = 2;
 
 export class Director extends EventTarget {
@@ -20,9 +20,15 @@ export class Director extends EventTarget {
     this.enabled = true;
   }
 
+  // Long text is spoken sentence by sentence so each piece can wait for its
+  // own gap, and so engines that cut off long utterances are not a problem.
+  enqueueLong({ text, source, now, ttlMs, meta = {} }) {
+    return splitSentences(text).map((t) => this.enqueue({ text: t, source, now, ttlMs, meta }));
+  }
+
   enqueue({ text, source, now, ttlMs, meta = {} }) {
-    const priority = source === 'SYNC' ? PRIORITY.SYNC : PRIORITY.LIVE;
-    const ttl = ttlMs ?? (source === 'SYNC' ? TTL_MS.SYNC : TTL_MS.LIVE);
+    const priority = PRIORITY[source] ?? PRIORITY.LIVE;
+    const ttl = ttlMs ?? TTL_MS[source] ?? TTL_MS.LIVE;
     const item = this.queue.push({ text, source, priority, queuedAt: now, expiresAt: now + ttl, resumes: 0, meta });
     this.emit('queue', { item });
     return item;
@@ -65,7 +71,7 @@ export class Director extends EventTarget {
         text: remainder,
         priority: PRIORITY.RESUME,
         resumes: item.resumes + 1,
-        expiresAt: now + TTL_MS.RESUME,
+        expiresAt: Math.max(item.expiresAt, now + TTL_MS.RESUME),
       });
     }
     this.emit('interrupt', { item, remainder, requeued });
@@ -81,4 +87,23 @@ export class Director extends EventTarget {
   emit(type, detail) {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
+}
+
+export function splitSentences(text, maxWords = 28) {
+  const parts = text.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) || [];
+  const out = [];
+  let buf = '';
+  for (const raw of parts) {
+    const p = raw.trim();
+    if (!p) continue;
+    const merged = buf ? buf + ' ' + p : p;
+    if (buf && merged.split(' ').length > maxWords) {
+      out.push(buf);
+      buf = p;
+    } else {
+      buf = merged;
+    }
+  }
+  if (buf) out.push(buf);
+  return out;
 }

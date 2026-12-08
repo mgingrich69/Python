@@ -62,5 +62,6 @@ export async function geminiGenerate({
     .map((c) => c.web)
     .filter(Boolean)
     .map((w) => ({ title: w.title, uri: w.uri }));
-  return { text, sources };
+  const searchWidget = cand?.groundingMetadata?.searchEntryPoint?.renderedContent || '';
+  return { text, sources, searchWidget };
 }

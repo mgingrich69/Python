@@ -122,7 +122,7 @@ export class GuideCache {
 }
 
 export async function fetchGuide({ apiKey, model, show, ep, signal }) {
-  const { text, sources } = await geminiGenerate({
+  const { text, sources, searchWidget } = await geminiGenerate({
     apiKey,
     model,
     system: GUIDE_SYSTEM,
@@ -134,7 +134,7 @@ export async function fetchGuide({ apiKey, model, show, ep, signal }) {
   });
   const guide = parseGuide(text);
   if (!guide.recap && !guide.characters.length) throw new Error('The model returned no recap. Check the show name.');
-  return { ...guide, sources, show, ep, createdAt: Date.now() };
+  return { ...guide, sources, searchWidget, show, ep, createdAt: Date.now() };
 }
 
 // ---------------------------------------------------------------- ask buttons

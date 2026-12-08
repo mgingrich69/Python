@@ -1,0 +1,11 @@
+{
+  "show": "Harbor Lights",
+  "note": "Offline demo guide for the invented sample show. Used when no Gemini key is set and the show name is Harbor Lights.",
+  "recap": "Harbor Lights is set in a fog-bound fishing town. Maggie Hale runs the harbor station and raised her nephews, Tom and Danny, after their parents were lost at sea. In the first episode, Tom came home without Danny, who stayed out at the reef after seeing something in the water. Danny radioed the station from his boat, the Petrel, to report a light moving under the waves toward the harbor. Then a green glow spread along the harbor wall. Tom fired a flare, a second flare answered from the reef, and Maggie and Tom set out into the fog to bring Danny home.",
+  "characters": [
+    { "name": "Maggie Hale", "who": "Harbor master who raised her nephews Tom and Danny", "last": "Heading out to the reef with Tom" },
+    { "name": "Tom Hale", "who": "Maggie's older nephew, a fisherman, protective of his brother", "last": "Fired a flare and started the boat" },
+    { "name": "Danny Hale", "who": "Tom's younger brother, stayed at the reef to investigate a light", "last": "Answered Tom's flare from the reef" },
+    { "name": "The Petrel", "who": "Danny's fishing boat, which radioed the harbor station", "last": "Out near the reef" }
+  ]
+}
