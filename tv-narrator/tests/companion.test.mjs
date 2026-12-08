@@ -172,3 +172,17 @@ test('recent characters are newest first, deduplicated and capped', () => {
   r.note('Show', { name: 'Durin', who: 'd' }, 5);
   assert.deepEqual(r.list('show').map((c) => c.name), ['Durin', 'Isildur', 'Galadriel']);
 });
+
+import { ShowShelf } from '../js/companion.js';
+test('show shelf seeds from the watch log and saved recaps, newest first', () => {
+  const st = new MemStorage();
+  const log = new WatchLog(st);
+  log.set('Severance', 2, 5, 100);
+  const shelf = new ShowShelf(st);
+  shelf.seed(log, [{ show: 'Rings', ep: { season: 3, episode: 4 }, createdAt: 50 }, { show: 'severance', ep: { season: 2, episode: 3 }, createdAt: 10 }]);
+  assert.deepEqual(shelf.list().map((r) => `${r.show} S${r.season}E${r.episode}`), ['Severance S2E6', 'Rings S3E4']);
+  shelf.set('Rings', 3, 5, 200);
+  assert.equal(shelf.list()[0].show, 'Rings');
+  shelf.remove('rings');
+  assert.equal(shelf.list().length, 1);
+});

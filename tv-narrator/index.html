@@ -45,7 +45,12 @@
           <span class="muted small">Watching</span>
           <p id="now-show" class="now-show">No show picked</p>
         </div>
-        <button type="button" class="btn" data-goto="story">Change</button>
+        <button id="btn-switch-show" type="button" class="btn" aria-expanded="false" aria-controls="watch-shows">Switch</button>
+      </div>
+      <div id="watch-shows" class="card my-shows" hidden>
+        <h3>My shows</h3>
+        <ul class="my-shows-list"></ul>
+        <button type="button" class="btn wide" data-goto="story">Start a new show…</button>
       </div>
 
       <button id="btn-start" class="btn primary big wide" type="button">Start listening</button>
@@ -85,6 +90,11 @@
 
     <section class="view" data-view="story" aria-labelledby="story-h" hidden>
       <h2 id="story-h" class="sr-only">Story</h2>
+      <div id="story-shows" class="card my-shows" hidden>
+        <h3>My shows</h3>
+        <ul class="my-shows-list"></ul>
+      </div>
+
       <div class="card">
         <h3>What are you watching?</h3>
         <form id="show-form" autocomplete="off">

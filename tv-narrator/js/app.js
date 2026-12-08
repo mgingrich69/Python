@@ -23,6 +23,7 @@ import {
   episodeLabel,
   CharacterExtras,
   RecentCharacters,
+  ShowShelf,
   findCharacter,
 } from './companion.js';
 
@@ -77,6 +78,19 @@ const transcriber = new Transcriber();
 const phrase = new PhraseSync(player);
 const live = new LiveListener(engine);
 const watchLog = new WatchLog();
+const shelf = new ShowShelf();
+shelf.seed(
+  watchLog,
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith('tvn.guide.'))
+    .map((k) => {
+      try {
+        return JSON.parse(localStorage.getItem(k));
+      } catch {
+        return null;
+      }
+    })
+);
 const guideCache = new GuideCache();
 const extras = new CharacterExtras();
 const recentChars = new RecentCharacters();
@@ -374,6 +388,69 @@ function stopTalking() {
 
 // ---------------------------------------------------------------- show + recap
 
+// ---------------------------------------------------------------- my shows
+
+function renderShows() {
+  const shows = shelf.list();
+  const current = (settings.show || '').trim().toLowerCase();
+  for (const ul of document.querySelectorAll('.my-shows-list')) {
+    ul.innerHTML = '';
+    for (const r of shows) {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pick';
+      const isCurrent = r.show.toLowerCase() === current;
+      b.classList.toggle('current', isCurrent);
+      const t = document.createElement('span');
+      t.className = 'title';
+      t.textContent = r.show;
+      const m = document.createElement('span');
+      m.className = 'meta';
+      const done = watchLog.get(r.show);
+      const when = done ? `finished ${episodeLabel(done)} ${timeSince(done.updatedAt)}` : r.lastUsed ? `last opened ${timeSince(r.lastUsed)}` : '';
+      m.textContent = `${isCurrent ? 'Watching now' : 'Up next'}: ${episodeLabel(r)}${when ? ' · ' + when : ''}`;
+      b.append(t, m);
+      b.setAttribute('aria-label', `${r.show}, ${m.textContent}`);
+      b.addEventListener('click', () => pickShow(r));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'btn remove';
+      x.textContent = '✕';
+      x.setAttribute('aria-label', `Remove ${r.show} from my shows`);
+      x.addEventListener('click', () => {
+        shelf.remove(r.show);
+        renderShows();
+      });
+      li.append(b, x);
+      ul.append(li);
+    }
+  }
+  $('story-shows').hidden = shows.length < 2 && !(shows.length === 1 && shows[0].show.toLowerCase() !== current);
+}
+
+function pickShow(r) {
+  $('show').value = r.show;
+  $('season').value = r.season;
+  $('episode').value = r.episode;
+  toggleWatchShows(false);
+  showLastWatched();
+  loadGuide(false);
+  announce(`Switched to ${r.show}, ${episodeLabel(r)}.`);
+}
+
+function toggleWatchShows(open) {
+  const box = $('watch-shows');
+  const show = open ?? box.hidden;
+  if (show && !shelf.list().length) {
+    showTab('story');
+    return;
+  }
+  box.hidden = !show;
+  $('btn-switch-show').setAttribute('aria-expanded', String(show));
+}
+$('btn-switch-show').addEventListener('click', () => toggleWatchShows());
+
 function refreshRecentShows() {
   const dl = $('recent-shows');
   dl.innerHTML = '';
@@ -416,6 +493,16 @@ async function loadGuide(force) {
   settings.season = ep.season;
   settings.episode = ep.episode;
   saveSettings();
+  shelf.set(show, ep.season, ep.episode);
+  if (guide && (guide.show.trim().toLowerCase() !== show.toLowerCase() || episodeLabel(guide.ep) !== episodeLabel(ep))) {
+    // Switching show or episode: drop the old guide so nothing from it leaks
+    // into answers while the new one loads.
+    guide = null;
+    renderGuide(null);
+    applyReminders();
+    live.extraContext = '';
+  }
+  renderShows();
   updateNowWatching();
   $('recap-meta').textContent = 'Loading…';
   $('btn-read-recap').disabled = true;
@@ -556,6 +643,8 @@ $('btn-next-ep').addEventListener('click', () => {
   $('episode').value = ep.episode + 1;
   settings.episode = ep.episode + 1;
   saveSettings();
+  shelf.set(show, ep.season, ep.episode + 1);
+  renderShows();
   guide = guideCache.get(show, { season: ep.season, episode: ep.episode + 1 }) || null;
   if (guide) {
     extras.mergeInto(guide);
@@ -1431,6 +1520,7 @@ refreshRecentShows();
 showLastWatched();
 if (settings.show) loadGuide(false);
 updateNowWatching();
+renderShows();
 ensureIdleLoop();
 updateMode(true);
 requestAnimationFrame(frameLoop);

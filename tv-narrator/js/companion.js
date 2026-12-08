@@ -57,6 +57,56 @@ export function timeSince(ms, now = Date.now()) {
   return `${Math.round(days / 30)} months ago`;
 }
 
+// ---------------------------------------------------------------- my shows
+
+// Every show the viewer has followed, with the episode they are on and when
+// they last used it, so they can switch between series and pick up again.
+export class ShowShelf {
+  constructor(storage = globalThis.localStorage, key = 'tvn.shows') {
+    this.storage = storage;
+    this.key = key;
+  }
+  all() {
+    try {
+      return JSON.parse(this.storage.getItem(this.key)) || {};
+    } catch {
+      return {};
+    }
+  }
+  get(show) {
+    return this.all()[show.trim().toLowerCase()] || null;
+  }
+  set(show, season, episode, now = Date.now()) {
+    if (!show || !show.trim()) return;
+    const data = this.all();
+    data[show.trim().toLowerCase()] = { show: show.trim(), season: Number(season), episode: Number(episode), lastUsed: now };
+    this.storage.setItem(this.key, JSON.stringify(data));
+  }
+  remove(show) {
+    const data = this.all();
+    delete data[show.trim().toLowerCase()];
+    this.storage.setItem(this.key, JSON.stringify(data));
+  }
+  list() {
+    return Object.values(this.all()).sort((a, b) => b.lastUsed - a.lastUsed);
+  }
+  // Fills the shelf from older data: finished episodes in the watch log and
+  // saved recaps. Shows already on the shelf are left alone.
+  seed(watchLog, guides = []) {
+    const data = this.all();
+    const add = (show, season, episode, at) => {
+      const k = show.trim().toLowerCase();
+      const cur = data[k];
+      const pos = Number(season) * 1000 + Number(episode);
+      if (!cur) data[k] = { show: show.trim(), season: Number(season), episode: Number(episode), lastUsed: at || 0, seeded: true };
+      else if (cur.seeded && pos > cur.season * 1000 + cur.episode) Object.assign(cur, { season: Number(season), episode: Number(episode), lastUsed: Math.max(cur.lastUsed, at || 0) });
+    };
+    for (const r of Object.values(watchLog.all())) add(r.show, r.season, r.episode + 1, r.updatedAt);
+    for (const g of guides) if (g && g.show && g.ep && !g.demo) add(g.show, g.ep.season, g.ep.episode, g.createdAt);
+    this.storage.setItem(this.key, JSON.stringify(data));
+  }
+}
+
 // ---------------------------------------------------------------- recap + guide
 
 export const GUIDE_SYSTEM = `You are a careful TV series companion for a viewer who has forgotten earlier episodes. You use Google Search to get facts right. You never spoil: you only describe events that happen BEFORE the episode the viewer is about to watch. Write plainly, as if speaking aloud.`;

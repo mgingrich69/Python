@@ -425,3 +425,11 @@ summary { cursor: pointer; min-height: 44px; display: flex; align-items: center;
 .recent-chars .when { grid-column: 2; grid-row: 1; align-self: center; }
 .recent-chars .who { grid-column: 1 / -1; }
 .next-ep { margin-top: 0.75rem; }
+.my-shows h3 { margin-top: 0; }
+.my-shows-list { list-style: none; margin: 0 0 0.5rem; padding: 0; display: grid; gap: 0.5rem; }
+.my-shows-list li { display: flex; gap: 0.5rem; }
+.my-shows-list .pick { flex: 1; min-width: 0; text-align: left; min-height: var(--tap); padding: 0.6rem 0.8rem; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font: inherit; cursor: pointer; }
+.my-shows-list .pick.current { border-color: var(--accent); }
+.my-shows-list .title { display: block; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.my-shows-list .meta { display: block; font-size: 0.85rem; color: var(--muted); }
+.my-shows-list .remove { flex: none; width: var(--tap); padding: 0; }
