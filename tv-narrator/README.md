@@ -25,11 +25,13 @@ Open <http://localhost:8000> in Chrome, Edge or Safari. Any static host works to
 
 ## First use
 
-1. **Gemini key.** Open Settings and paste a [Gemini API key](https://aistudio.google.com/apikey). It is remembered in this browser on this device (untick *Remember the key on this device* to keep it for the current tab only) and is sent only to Google's Gemini API. New keys start with `AQ.`. Without a key the app runs an offline demo; type `Harbor Lights` as the show to see a sample recap.
-2. **Pick the show.** Enter the show, season and the episode you are about to watch, or press **Detect from audio** while it plays to have Gemini fill them in. Then press **Get recap**. Recaps are cached per episode in the browser, so asking again costs nothing.
-3. **Start listening** and allow the microphone. Point the device at the TV.
-4. **Calibrate.** Pause the TV and press **Calibrate room**. This sets the dialogue threshold just above your room's background noise.
-5. Press **Read recap aloud**, start the episode, and tap **Who's that?** whenever you need to.
+The app has four screens: **Watch** (what you use during the show), **Story** (pick the episode, recap and characters), **History** and **Settings**. On a phone they are tabs along the bottom.
+
+1. **Gemini key.** Open the Settings tab and paste a [Gemini API key](https://aistudio.google.com/apikey). It is remembered in this browser on this device (untick *Remember the key on this device* to keep it for the current tab only) and is sent only to Google's Gemini API. New keys start with `AQ.`. Without a key the app runs an offline demo; type `Harbor Lights` as the show to see a sample recap.
+2. **Pick the show.** On the Story tab, enter the show, season and the episode you are about to watch, or press **Detect from audio** while it plays to have Gemini fill them in. Then press **Get recap**. Recaps are cached per episode in the browser, so asking again costs nothing.
+3. On the Watch tab, press **Start listening** and allow the microphone. Point the device at the TV.
+4. **Calibrate.** Pause the TV and press **Calibrate room** in Settings. This sets the dialogue threshold just above your room's background noise.
+5. Press **Read aloud** on the Story tab, start the episode, and tap **Who's that?** whenever you need to.
 6. When the episode ends, press **Finished this episode**. Next time the app starts from the next one.
 
 Keyboard: `W` who's that, `H` what just happened, `R` read recap, `S` stop talking, `Space` play or pause a loaded script.

@@ -168,6 +168,30 @@ function currentEpisode() {
   return { season: Number($('season').value) || 1, episode: Number($('episode').value) || 1 };
 }
 
+// ---------------------------------------------------------------- screens
+
+function showTab(name) {
+  for (const v of document.querySelectorAll('.view')) v.hidden = v.dataset.view !== name;
+  for (const t of document.querySelectorAll('.tab')) {
+    if (t.dataset.tab === name) t.setAttribute('aria-current', 'page');
+    else t.removeAttribute('aria-current');
+  }
+  window.scrollTo(0, 0);
+}
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => showTab(t.dataset.tab));
+for (const b of document.querySelectorAll('[data-goto]')) b.addEventListener('click', () => showTab(b.dataset.goto));
+
+function updateNowWatching() {
+  const show = (guide && guide.show) || settings.show;
+  const ep = guide ? guide.ep : { season: settings.season, episode: settings.episode };
+  $('now-show').textContent = show ? `${show} · ${episodeLabel(ep)}` : 'No show picked';
+  const needKey = !apiKey;
+  const needShow = !settings.show;
+  $('hint-key').classList.toggle('done', !needKey);
+  $('hint-show').classList.toggle('done', !needShow);
+  $('setup-hint').hidden = !needKey && !needShow;
+}
+
 // ---------------------------------------------------------------- main loop
 
 function tick(t, gateState) {
@@ -236,7 +260,7 @@ async function startListening() {
   const s = engine.trackSettings || {};
   if (s.echoCancellation === false) addHistory({ text: 'This browser did not enable echo cancellation. Headphones are recommended.', source: 'DEMO', status: 'note' });
   $('btn-start').textContent = 'Stop listening';
-  $('btn-start').classList.remove('primary');
+  $('btn-start').classList.replace('primary', 'stop');
   $('btn-calibrate').disabled = false;
   if (idleTimer) {
     clearInterval(idleTimer);
@@ -254,7 +278,7 @@ function stopListening() {
   transcriber.release('reminders');
   director.reset();
   $('btn-start').textContent = 'Start listening';
-  $('btn-start').classList.add('primary');
+  $('btn-start').classList.replace('stop', 'primary');
   $('btn-calibrate').disabled = true;
   releaseWakeLock();
   ensureIdleLoop();
@@ -379,6 +403,7 @@ async function loadGuide(force) {
   settings.season = ep.season;
   settings.episode = ep.episode;
   saveSettings();
+  updateNowWatching();
   $('recap-meta').textContent = 'Loading…';
   $('btn-read-recap').disabled = true;
 
@@ -404,6 +429,7 @@ async function loadGuide(force) {
   }
   guide = g;
   renderGuide(g);
+  updateNowWatching();
   applyReminders();
   live.extraContext = guideContext(g);
   announce(`Recap ready for ${show}, ${episodeLabel(ep)}.`);
@@ -493,6 +519,16 @@ $('btn-next-ep').addEventListener('click', () => {
   const ep = currentEpisode();
   watchLog.set(show, ep.season, ep.episode);
   $('episode').value = ep.episode + 1;
+  settings.episode = ep.episode + 1;
+  saveSettings();
+  guide = guideCache.get(show, { season: ep.season, episode: ep.episode + 1 }) || null;
+  if (guide) renderGuide(guide);
+  else {
+    renderGuide(null);
+    $('recap-meta').textContent = 'Press Get recap before the next episode.';
+  }
+  applyReminders();
+  updateNowWatching();
   refreshRecentShows();
   showLastWatched();
   announce(`Marked ${episodeLabel(ep)} as watched. Next up is episode ${ep.episode + 1}.`);
@@ -858,6 +894,10 @@ function renderStatus() {
     badge.textContent = text;
     badge.className = 'badge ' + cls;
   }
+  const lvl = engine.running ? Math.max(0, Math.min(100, ((engine.levelDb + 80) / 70) * 100)) : 0;
+  const bar = $('level-bar');
+  bar.style.width = `${lvl.toFixed(0)}%`;
+  bar.classList.toggle('active', !!lastGate.active && engine.running);
   const typing = document.activeElement && document.activeElement.matches('input[type=text], input[type=number], input[type=password], textarea');
   if (typing) return;
 
@@ -1030,7 +1070,8 @@ $('key-form').addEventListener('submit', (e) => {
   live.apiKey = v;
   $('api-key').value = '••••••••';
   banner(null);
-  announce('Gemini key saved for this session.');
+  announce('Gemini key saved.');
+  updateNowWatching();
   $('btn-refresh-guide').disabled = !guide || !!guide.demo;
 });
 $('btn-clear-key').addEventListener('click', () => {
@@ -1040,6 +1081,7 @@ $('btn-clear-key').addEventListener('click', () => {
   live.apiKey = '';
   $('api-key').value = '';
   announce('Key cleared. Demo mode.');
+  updateNowWatching();
 });
 
 // The key lives in this browser's local storage when "remember" is on, so it
@@ -1127,6 +1169,7 @@ $('episode').value = settings.episode;
 refreshRecentShows();
 showLastWatched();
 if (settings.show) loadGuide(false);
+updateNowWatching();
 ensureIdleLoop();
 updateMode(true);
 requestAnimationFrame(frameLoop);
