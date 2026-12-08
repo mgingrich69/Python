@@ -3,7 +3,7 @@
 
 import { encodeWav, bytesToBase64 } from './audio.js';
 
-export const DEFAULT_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_MODEL = 'gemini-flash-latest';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
 let thinkingConfigSupported = true;
