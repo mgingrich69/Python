@@ -85,3 +85,12 @@ test('helpers', () => {
   assert.equal(timeSince(0, 90 * day), '3 months ago');
   assert.match(guideContext(parseGuide(SAMPLE)), /Danny Hale: Tom's younger brother/);
 });
+
+import { parseDetection, detectPrompt } from '../js/companion.js';
+test('detection output parses and tolerates unknowns', () => {
+  const d = parseDetection('**SHOW:** Harbor Lights\nSEASON: 1\nEPISODE: UNKNOWN\nTITLE: Unknown\nCONFIDENCE: Medium\nREASON: Heard Maggie and Danny.');
+  assert.deepEqual(d, { show: 'Harbor Lights', season: 1, episode: null, title: '', confidence: 'medium', reason: 'Heard Maggie and Danny.' });
+  assert.equal(parseDetection('SHOW: UNKNOWN').show, '');
+  assert.equal(parseDetection('nonsense').confidence, 'low');
+  assert.match(detectPrompt({ show: 'Rise', season: 2, episode: 3 }), /finishing season 2 episode 3/);
+});

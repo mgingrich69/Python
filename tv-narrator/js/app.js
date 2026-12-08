@@ -15,6 +15,7 @@ import {
   askAboutClip,
   ASK_KINDS,
   NameReminders,
+  detectFromAudio,
   reminderText,
   guideContext,
   timeSince,
@@ -75,7 +76,7 @@ const watchLog = new WatchLog();
 const guideCache = new GuideCache();
 const reminders = new NameReminders();
 
-let apiKey = sessionStorage.getItem(KEY_KEY) || '';
+let apiKey = localStorage.getItem(KEY_KEY) || sessionStorage.getItem(KEY_KEY) || '';
 let guide = null;
 let syncLost = false;
 let currentMode = null;
@@ -493,6 +494,55 @@ $('btn-next-ep').addEventListener('click', () => {
   announce(`Marked ${episodeLabel(ep)} as watched. Next up is episode ${ep.episode + 1}.`);
   addHistory({ text: `Finished ${show} ${episodeLabel(ep)}.`, source: 'RECAP', status: 'note' });
 });
+
+// ---------------------------------------------------------------- detect from audio
+
+$('btn-detect').addEventListener('click', detectShow);
+
+async function detectShow() {
+  const out = $('detect-result');
+  out.hidden = false;
+  if (!apiKey) {
+    out.textContent = 'Add your Gemini key in Settings first.';
+    return;
+  }
+  if (!engine.running) {
+    out.textContent = 'Press Start listening and let the show play for about 30 seconds, then try again.';
+    return;
+  }
+  const seconds = Math.min(30, engine.bufferedSeconds());
+  if (seconds < 10) {
+    out.textContent = `Listening… try again in ${Math.ceil(10 - seconds)} seconds, while people are talking.`;
+    return;
+  }
+  const btn = $('btn-detect');
+  btn.disabled = true;
+  out.textContent = 'Listening to the last 30 seconds…';
+  const typed = $('show').value.trim();
+  const rec = typed ? watchLog.get(typed) : watchLog.recent(1)[0];
+  const hint = rec ? { show: rec.show, season: rec.season, episode: rec.episode } : typed ? { show: typed } : null;
+  try {
+    const d = await detectFromAudio({ apiKey, model: settings.model, samples: engine.getLatest(seconds), hint });
+    noteCall('detect');
+    if (!d.show) {
+      out.textContent = "I couldn't tell what's playing. Try again during a stretch of dialogue, or type it in.";
+      return;
+    }
+    $('show').value = d.show;
+    if (d.season) $('season').value = d.season;
+    if (d.episode) $('episode').value = d.episode;
+    showLastWatched();
+    const ep = d.season && d.episode ? ` ${episodeLabel(d)}` : d.season ? ` season ${d.season}` : '';
+    const title = d.title ? ` “${d.title}”` : '';
+    const missing = d.episode ? '' : ' Fill in the episode number,';
+    out.textContent = `Looks like ${d.show}${ep}${title} (${d.confidence} confidence${d.reason ? `: ${d.reason.replace(/[.!]+$/, '')}` : ''}).${missing} Check it, then press Get recap.`;
+    announce(out.textContent);
+  } catch (err) {
+    out.textContent = `Detection failed: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
 
 // ---------------------------------------------------------------- ask buttons
 
@@ -953,7 +1003,7 @@ $('key-form').addEventListener('submit', (e) => {
   const v = $('api-key').value.trim();
   if (!v || v.startsWith('•')) return;
   apiKey = v;
-  sessionStorage.setItem(KEY_KEY, v);
+  storeKey();
   live.apiKey = v;
   $('api-key').value = '••••••••';
   banner(null);
@@ -963,10 +1013,23 @@ $('key-form').addEventListener('submit', (e) => {
 $('btn-clear-key').addEventListener('click', () => {
   apiKey = '';
   sessionStorage.removeItem(KEY_KEY);
+  localStorage.removeItem(KEY_KEY);
   live.apiKey = '';
   $('api-key').value = '';
   announce('Key cleared. Demo mode.');
 });
+
+// The key lives in this browser's local storage when "remember" is on, so it
+// survives restarts; otherwise only in this tab's session.
+function storeKey() {
+  sessionStorage.removeItem(KEY_KEY);
+  localStorage.removeItem(KEY_KEY);
+  if (!apiKey) return;
+  if ($('opt-remember-key').checked) localStorage.setItem(KEY_KEY, apiKey);
+  else sessionStorage.setItem(KEY_KEY, apiKey);
+}
+$('opt-remember-key').checked = !(apiKey && !localStorage.getItem(KEY_KEY));
+$('opt-remember-key').addEventListener('change', storeKey);
 
 function noteCall(text) {
   $('last-call').textContent = `${text} at ${clockTime()}`;

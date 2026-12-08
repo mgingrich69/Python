@@ -221,3 +221,55 @@ export class NameReminders {
     return null;
   }
 }
+
+// ---------------------------------------------------------------- detect show
+
+export function detectPrompt(hint) {
+  const hintText = hint && hint.show
+    ? `Hint: the viewer has been watching "${hint.show}"${hint.season ? `, most recently finishing season ${hint.season} episode ${hint.episode}` : ''}. Use this only if the audio fits it.`
+    : 'There is no hint about what the viewer is watching.';
+  return `This is a microphone recording of a TV in a living room. Identify the TV series and, if you can, the season and episode, from dialogue, character names, voices and theme music. Search the web to check quotes or names you hear.
+${hintText}
+
+Reply in exactly this format and nothing else:
+SHOW: <series name, or UNKNOWN>
+SEASON: <number, or UNKNOWN>
+EPISODE: <number, or UNKNOWN>
+TITLE: <episode title, or UNKNOWN>
+CONFIDENCE: <high, medium or low>
+REASON: <one short sentence on what you recognized>`;
+}
+
+export function parseDetection(text) {
+  const get = (k) => {
+    const m = new RegExp(`^\\s*\\**${k}\\**\\s*:\\s*(.+)$`, 'im').exec(text || '');
+    const v = m ? m[1].replace(/\*+/g, '').trim() : '';
+    return /^unknown$/i.test(v) ? '' : v;
+  };
+  const num = (v) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const show = get('SHOW');
+  const confidence = (get('CONFIDENCE').toLowerCase().match(/high|medium|low/) || ['low'])[0];
+  return {
+    show,
+    season: num(get('SEASON')),
+    episode: num(get('EPISODE')),
+    title: get('TITLE'),
+    confidence,
+    reason: get('REASON'),
+  };
+}
+
+export async function detectFromAudio({ apiKey, model, samples, hint, signal }) {
+  const parts = [audioPart(samples), { text: detectPrompt(hint) }];
+  let res;
+  try {
+    res = await geminiGenerate({ apiKey, model, parts, search: true, temperature: 0.1, maxOutputTokens: 600, signal });
+  } catch (err) {
+    if (err.status !== 400) throw err;
+    res = await geminiGenerate({ apiKey, model, parts, temperature: 0.1, maxOutputTokens: 600, signal });
+  }
+  return parseDetection(res.text);
+}
