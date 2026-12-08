@@ -1061,8 +1061,7 @@ live.model = settings.model;
 
 $('api-key').value = apiKey ? '••••••••' : '';
 live.apiKey = apiKey;
-$('key-form').addEventListener('submit', (e) => {
-  e.preventDefault();
+function saveKeyFromField() {
   const v = $('api-key').value.trim();
   if (!v || v.startsWith('•')) return;
   apiKey = v;
@@ -1073,7 +1072,13 @@ $('key-form').addEventListener('submit', (e) => {
   announce('Gemini key saved.');
   updateNowWatching();
   $('btn-refresh-guide').disabled = !guide || !!guide.demo;
+  if ($('show').value.trim() && !guide) loadGuide(false);
+}
+$('key-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveKeyFromField();
 });
+$('api-key').addEventListener('change', saveKeyFromField);
 $('btn-clear-key').addEventListener('click', () => {
   apiKey = '';
   sessionStorage.removeItem(KEY_KEY);
