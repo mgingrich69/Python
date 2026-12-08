@@ -230,6 +230,21 @@ export async function askAboutClip({ apiKey, model, kind, samples, show, ep, gui
   return splitCharacterLine(text);
 }
 
+// Free-form questions typed or dictated by the viewer, such as "Who is
+// Celeborn?". Uses web search when the key allows it, the recap and
+// character guide, and the last minute of audio when the mic is on.
+export async function askQuestion({ apiKey, model, question, samples, show, ep, guide, heard = '', recent = [], signal, onStatus }) {
+  const system = `You are a spoiler-careful TV companion. The viewer is watching ${show || 'a TV show'}${ep ? ` (${episodeLabel(ep)})` : ''} and has forgotten details from earlier episodes. Answer their question in plain spoken English, no lists, no markdown, in at most 4 short sentences (max 70 words).${ep ? ' ' + spoilerLine(ep) + ' If a full answer would reveal anything from that episode or later, give only the part that is already known and say there is more to come without saying what.' : ''} If the question is about something you hear in the clip, use the clip.`;
+  const words = heard ? `\n\nSpeech-to-text of the last couple of minutes (may contain errors):\n${heard}` : '';
+  const prior = recent.length ? `\n\nAlready told the viewer recently:\n${recent.map((r) => '- ' + r).join('\n')}` : '';
+  const clip = samples && samples.length ? `The audio clip is the last ${Math.round(samples.length / 16000)} seconds of the show.\n\n` : '';
+  const parts = [];
+  if (samples && samples.length) parts.push(audioPart(samples));
+  parts.push({ text: `${clip}${guideContext(guide)}${words}${prior}\n\nViewer's question: ${question}\n\n${CHARACTER_LINE.replace('who it is', 'which single character the question is about')}` });
+  const res = await generateWithSearchFallback({ apiKey, model, system, parts, temperature: 0.3, maxOutputTokens: 2000, signal, onStatus });
+  return { ...splitCharacterLine(res.text), sources: res.sources || [], searched: res.searched };
+}
+
 // "Who's that?" answers end with a machine-readable line naming the
 // character, so new people can be added to the character list.
 export const CHARACTER_LINE = `After your answer, on its own final line, write exactly:

@@ -13,6 +13,7 @@ import {
   GuideCache,
   fetchGuide,
   askAboutClip,
+  askQuestion,
   ASK_KINDS,
   NameReminders,
   detectFromAudio,
@@ -130,15 +131,15 @@ function clockTime(d = new Date()) {
 }
 
 // Shows text on screen and, when speaking is on, hands it to the director.
-function deliver(text, source, { long = false, meta = {} } = {}) {
+function deliver(text, source, { long = false, meta = {}, ttlMs } = {}) {
   showAnswer(text, source, false);
   if (!settings.speak) {
     addHistory({ text, source, status: 'shown' });
     return;
   }
   const t = now();
-  if (long) director.enqueueLong({ text, source, now: t, meta });
-  else director.enqueue({ text, source, now: t, meta });
+  if (long) director.enqueueLong({ text, source, now: t, meta, ttlMs });
+  else director.enqueue({ text, source, now: t, meta, ttlMs });
   if (!engine.running) ensureIdleLoop();
 }
 
@@ -715,11 +716,90 @@ async function runAsk(kind) {
   }
 }
 
+// ---------------------------------------------------------------- free questions
+
+let questionBusy = false;
+$('question-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitQuestion();
+});
+
+async function submitQuestion() {
+  primeSpeech();
+  const question = $('question').value.trim();
+  if (!question || questionBusy) return;
+  if (!apiKey) {
+    deliver('Add a Gemini key in Settings to ask your own questions.', 'DEMO');
+    return;
+  }
+  questionBusy = true;
+  $('btn-ask').disabled = true;
+  $('question').blur();
+  showAnswer(`“${question}” Thinking…`, 'ASK', false);
+  const started = now();
+  try {
+    const secs = engine.running ? Math.min(60, engine.bufferedSeconds()) : 0;
+    const { answer, character } = await askQuestion({
+      apiKey,
+      model: settings.model,
+      question,
+      samples: secs >= 5 ? engine.getLatest(secs) : null,
+      show: guide?.show || $('show').value.trim(),
+      ep: guide?.ep || currentEpisode(),
+      guide,
+      heard: recentHeardText(),
+      recent: recentAnswers.slice(-3),
+      onStatus: (m) => showAnswer(m, 'ASK', false),
+    });
+    noteCall(`question ${((now() - started) / 1000).toFixed(1)} s`);
+    if (!answer) throw new Error('No answer came back.');
+    recentAnswers.push(answer);
+    $('question').value = '';
+    deliver(answer, 'ASK', { ttlMs: 90000 });
+    if (character) addSpottedCharacter(character, 'Asked about while watching');
+  } catch (err) {
+    deliver(isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : [500, 502, 503, 504].includes(err.status) ? 'Google\'s Gemini servers are busy right now. Try again in a few minutes.' : `Sorry, that didn't work. ${err.message}`, 'ASK');
+  } finally {
+    questionBusy = false;
+    $('btn-ask').disabled = false;
+  }
+}
+
+// Voice questions: the next thing heard after tapping the mic becomes the
+// question. Uses the shared recognizer, so it works alongside name reminders.
+let voiceAsk = null;
+if (speechRecognitionSupported()) $('btn-ask-voice').hidden = false;
+$('btn-ask-voice').addEventListener('click', () => {
+  if (voiceAsk) return endVoiceAsk();
+  if (!transcriber.acquire('question')) return;
+  $('btn-ask-voice').classList.add('listening');
+  $('question').value = '';
+  $('question').placeholder = 'Listening… say your question';
+  const onText = (e) => {
+    $('question').value = e.detail.text;
+    if (e.detail.isFinal) {
+      endVoiceAsk();
+      submitQuestion();
+    }
+  };
+  transcriber.addEventListener('transcript', onText);
+  voiceAsk = { onText, timer: setTimeout(endVoiceAsk, 10000) };
+});
+function endVoiceAsk() {
+  if (!voiceAsk) return;
+  transcriber.removeEventListener('transcript', voiceAsk.onText);
+  clearTimeout(voiceAsk.timer);
+  voiceAsk = null;
+  transcriber.release('question');
+  $('btn-ask-voice').classList.remove('listening');
+  $('question').placeholder = 'Ask about the show…';
+}
+
 // A character "Who's that?" identified who isn't in the list yet is added to
 // this episode's guide and remembered for later episodes of the show.
-function addSpottedCharacter(character) {
+function addSpottedCharacter(character, how = 'Spotted while watching') {
   if (!guide || guide.demo || findCharacter(guide.characters, character.name)) return;
-  const c = { ...character, last: `Spotted while watching ${episodeLabel(guide.ep)}`, added: true, ep: guide.ep };
+  const c = { ...character, last: `${how} ${episodeLabel(guide.ep)}`, added: true, ep: guide.ep };
   guide.characters.push(c);
   guideCache.set(guide.show, guide.ep, guide);
   extras.add(guide.show, c);

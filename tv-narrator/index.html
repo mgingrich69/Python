@@ -56,6 +56,13 @@
         <button id="btn-what" class="btn ask" type="button" aria-keyshortcuts="H">What just happened?</button>
       </div>
 
+      <form id="question-form" class="question-form" autocomplete="off">
+        <label for="question" class="sr-only">Ask about the show</label>
+        <input id="question" type="text" enterkeyhint="send" maxlength="300" placeholder="Ask about the show…" autocapitalize="sentences">
+        <button id="btn-ask-voice" class="btn icon" type="button" aria-label="Ask by voice" hidden>🎤</button>
+        <button id="btn-ask" class="btn primary" type="submit">Ask</button>
+      </form>
+
       <div class="answer-box">
         <div class="caption-meta">
           <span id="answer-source" class="tag">Ready</span>
