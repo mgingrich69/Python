@@ -1,0 +1,1048 @@
+import { AudioEngine } from './audio.js';
+import { VadGate, Calibrator } from './vad.js';
+import { Director } from './director.js';
+import { Speaker } from './tts.js';
+import { parseCueFile, withDialogueAnchors, formatTimestamp } from './cues.js';
+import { CuePlayer, PhraseSync } from './sync.js';
+import { Transcriber, speechRecognitionSupported } from './speech.js';
+import { LiveListener } from './live.js';
+import { DEFAULT_MODEL } from './gemini.js';
+import { effectiveMode } from './mode.js';
+import {
+  WatchLog,
+  GuideCache,
+  fetchGuide,
+  askAboutClip,
+  ASK_KINDS,
+  NameReminders,
+  reminderText,
+  guideContext,
+  timeSince,
+  episodeLabel,
+} from './companion.js';
+
+const $ = (id) => document.getElementById(id);
+const now = () => performance.now();
+
+// ---------------------------------------------------------------- state
+
+const SETTINGS_KEY = 'tvn.settings';
+const KEY_KEY = 'tvn.key';
+
+const defaults = {
+  threshold: -45,
+  gap: 400,
+  speechAware: true,
+  floorDb: null,
+  voiceURI: '',
+  rate: 1,
+  pitch: 1,
+  volume: 1,
+  interrupt: 'pause',
+  margin: 6,
+  model: DEFAULT_MODEL,
+  budget: 12,
+  window: 5,
+  context: 4,
+  speak: true,
+  reminders: false,
+  scene: false,
+  show: '',
+  season: 1,
+  episode: 1,
+};
+
+function loadSettings() {
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+  } catch {
+    return { ...defaults };
+  }
+}
+const settings = loadSettings();
+const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+
+const engine = new AudioEngine();
+const gate = new VadGate({ thresholdDb: settings.threshold, minGapMs: settings.gap, speechAware: settings.speechAware });
+const calibrator = new Calibrator(3000);
+const speaker = new Speaker();
+const director = new Director({ speaker, interruptMode: settings.interrupt });
+const player = new CuePlayer();
+const transcriber = new Transcriber();
+const phrase = new PhraseSync(player);
+const live = new LiveListener(engine);
+const watchLog = new WatchLog();
+const guideCache = new GuideCache();
+const reminders = new NameReminders();
+
+let apiKey = sessionStorage.getItem(KEY_KEY) || '';
+let guide = null;
+let syncLost = false;
+let currentMode = null;
+let lastGate = { active: false, gapOpen: true, quietMs: 0 };
+let idleTimer = null;
+let wakeLock = null;
+let askBusy = false;
+const recentAnswers = [];
+const history = [];
+
+// ---------------------------------------------------------------- helpers
+
+function announce(text) {
+  const el = $('announcer');
+  el.textContent = '';
+  setTimeout(() => (el.textContent = text), 50);
+}
+
+function banner(text, kind = 'error') {
+  const el = $('banner');
+  if (!text) {
+    el.hidden = true;
+    return;
+  }
+  el.textContent = text;
+  el.className = 'banner' + (kind === 'info' ? ' info' : '');
+  el.hidden = false;
+}
+
+const SOURCE_LABEL = {
+  ASK: 'ANSWER',
+  RECAP: 'RECAP',
+  REMIND: 'REMINDER',
+  SYNC: 'SYNC',
+  LIVE: 'LIVE AI',
+  DEMO: 'DEMO',
+};
+const SOURCE_CLASS = { ASK: 'ask', RECAP: 'recap', REMIND: 'remind', SYNC: 'sync', LIVE: 'live', DEMO: 'demo' };
+
+function setTag(el, source) {
+  el.textContent = SOURCE_LABEL[source] || source;
+  el.className = 'tag ' + (SOURCE_CLASS[source] || '');
+}
+
+function clockTime(d = new Date()) {
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+}
+
+// Shows text on screen and, when speaking is on, hands it to the director.
+function deliver(text, source, { long = false, meta = {} } = {}) {
+  showAnswer(text, source, false);
+  if (!settings.speak) {
+    addHistory({ text, source, status: 'shown' });
+    return;
+  }
+  const t = now();
+  if (long) director.enqueueLong({ text, source, now: t, meta });
+  else director.enqueue({ text, source, now: t, meta });
+  if (!engine.running) ensureIdleLoop();
+}
+
+function showAnswer(text, source, speaking) {
+  $('answer').textContent = text;
+  $('answer').classList.toggle('speaking', speaking);
+  setTag($('answer-source'), source);
+  $('answer-time').textContent = clockTime();
+}
+
+function addHistory({ text, source, status = 'spoken', extra = '' }) {
+  const entry = { at: new Date(), text, source, status, extra };
+  history.push(entry);
+  const li = document.createElement('li');
+  li.className = status === 'spoken' || status === 'shown' ? '' : status === 'note' ? 'note' : 'skipped';
+  const when = document.createElement('span');
+  when.className = 'when';
+  when.textContent = clockTime(entry.at) + (extra ? ` · ${extra}` : '');
+  const tag = document.createElement('span');
+  setTag(tag, source);
+  const body = document.createElement('span');
+  body.className = 'text';
+  body.textContent = status === 'spoken' || status === 'shown' || status === 'note' ? text : `${text} (${status})`;
+  li.append(when, tag, body);
+  const list = $('history');
+  list.prepend(li);
+  while (list.children.length > 300) list.lastChild.remove();
+}
+
+function currentEpisode() {
+  return { season: Number($('season').value) || 1, episode: Number($('episode').value) || 1 };
+}
+
+// ---------------------------------------------------------------- main loop
+
+function tick(t, gateState) {
+  lastGate = gateState;
+  if (player.script) {
+    player.tick(t);
+    updateTransport();
+  }
+  updateMode();
+  director.tick({ gate: gateState, now: t });
+  engine.masked = speaker.speaking;
+  if (currentMode && currentMode.mode === 'live' && settings.scene) live.tick(t);
+}
+
+// Without a microphone there is no dialogue to protect, so the gate is open.
+function ensureIdleLoop() {
+  if (idleTimer || engine.running) return;
+  idleTimer = setInterval(() => {
+    if (engine.running) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+      return;
+    }
+    tick(now(), { active: false, gapOpen: true, quietMs: Infinity });
+    renderStatus();
+  }, 100);
+}
+
+engine.addEventListener('frame', (e) => {
+  const { db, bandDb, t } = e.detail;
+  if (calibrator.running) {
+    const res = calibrator.add(db, t);
+    if (res) finishCalibration(res);
+  }
+  const state = gate.update({ db, bandDb, now: t, extraDb: speaker.speaking ? settings.margin : 0 });
+  tick(t, state);
+});
+
+let lastRender = 0;
+function frameLoop() {
+  const t = now();
+  drawMeter();
+  if (t - lastRender > 100) {
+    renderStatus();
+    lastRender = t;
+  }
+  requestAnimationFrame(frameLoop);
+}
+
+// ---------------------------------------------------------------- mic
+
+async function startListening() {
+  banner(null);
+  try {
+    await engine.start();
+  } catch (err) {
+    const msg =
+      err.name === 'NotAllowedError'
+        ? 'Microphone access was blocked. Allow it in the browser address bar, then try again.'
+        : err.name === 'NotFoundError'
+          ? 'No microphone was found.'
+          : `Could not start the microphone: ${err.message}`;
+    banner(msg);
+    return;
+  }
+  const s = engine.trackSettings || {};
+  if (s.echoCancellation === false) addHistory({ text: 'This browser did not enable echo cancellation. Headphones are recommended.', source: 'DEMO', status: 'note' });
+  $('btn-start').textContent = 'Stop listening';
+  $('btn-start').classList.remove('primary');
+  $('btn-calibrate').disabled = false;
+  if (idleTimer) {
+    clearInterval(idleTimer);
+    idleTimer = null;
+  }
+  updateMode(true);
+  applyReminders();
+  requestWakeLock();
+  announce('Listening');
+}
+
+function stopListening() {
+  engine.stop();
+  live.stop();
+  transcriber.release('reminders');
+  director.reset();
+  $('btn-start').textContent = 'Start listening';
+  $('btn-start').classList.add('primary');
+  $('btn-calibrate').disabled = true;
+  releaseWakeLock();
+  ensureIdleLoop();
+  announce('Stopped listening');
+}
+
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => (wakeLock = null));
+    }
+  } catch {}
+}
+function releaseWakeLock() {
+  if (wakeLock) wakeLock.release();
+  wakeLock = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && engine.running) requestWakeLock();
+});
+
+engine.addEventListener('stop', (e) => {
+  if (e.detail.reason) banner(e.detail.reason);
+});
+
+$('btn-start').addEventListener('click', () => {
+  primeSpeech();
+  if (engine.running) stopListening();
+  else startListening();
+});
+
+// iOS and some Chrome builds only allow speech after a user gesture.
+let primed = false;
+function primeSpeech() {
+  if (primed || !speaker.supported) return;
+  primed = true;
+  const u = new SpeechSynthesisUtterance(' ');
+  u.volume = 0;
+  speechSynthesis.speak(u);
+}
+
+// ---------------------------------------------------------------- calibration
+
+$('btn-calibrate').addEventListener('click', () => {
+  calibrator.start(now());
+  announce('Calibrating. Keep the room quiet for three seconds.');
+});
+
+function finishCalibration({ floorDb, thresholdDb }) {
+  settings.floorDb = floorDb;
+  settings.threshold = thresholdDb;
+  gate.thresholdDb = thresholdDb;
+  live.floorDb = floorDb;
+  $('threshold').value = thresholdDb;
+  $('threshold-out').textContent = `${thresholdDb} dB`;
+  saveSettings();
+  announce(`Calibrated. Threshold set to ${thresholdDb} decibels.`);
+}
+
+// ---------------------------------------------------------------- director events
+
+director.addEventListener('speak', (e) => {
+  const { item, waitedMs } = e.detail;
+  showAnswer(item.text, item.source, true);
+  addHistory({ text: item.text, source: item.source, extra: waitedMs > 1500 ? `waited ${(waitedMs / 1000).toFixed(1)} s` : '' });
+});
+director.addEventListener('drop', (e) => addHistory({ text: e.detail.item.text, source: e.detail.item.source, status: 'skipped, too late' }));
+director.addEventListener('interrupt', (e) => {
+  const { item, requeued } = e.detail;
+  addHistory({ text: item.text, source: item.source, status: requeued ? 'paused for dialogue' : 'cut off by dialogue' });
+});
+speaker.addEventListener('end', () => $('answer').classList.remove('speaking'));
+
+$('btn-stop-talking').addEventListener('click', stopTalking);
+function stopTalking() {
+  director.reset();
+  $('answer').classList.remove('speaking');
+}
+
+// ---------------------------------------------------------------- show + recap
+
+function refreshRecentShows() {
+  const dl = $('recent-shows');
+  dl.innerHTML = '';
+  for (const r of watchLog.recent(8)) {
+    const o = document.createElement('option');
+    o.value = r.show;
+    dl.append(o);
+  }
+}
+
+function showLastWatched() {
+  const name = $('show').value.trim();
+  const rec = name && watchLog.get(name);
+  $('last-watched').textContent = rec
+    ? `Last time you finished ${episodeLabel(rec)} of ${rec.show}, ${timeSince(rec.updatedAt)}.`
+    : '';
+}
+
+$('show').addEventListener('change', () => {
+  const rec = watchLog.get($('show').value);
+  if (rec) {
+    $('season').value = rec.season;
+    $('episode').value = rec.episode + 1;
+  }
+  showLastWatched();
+});
+$('show').addEventListener('input', showLastWatched);
+
+$('show-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  loadGuide(false);
+});
+$('btn-refresh-guide').addEventListener('click', () => loadGuide(true));
+
+async function loadGuide(force) {
+  const show = $('show').value.trim();
+  if (!show) return;
+  const ep = currentEpisode();
+  settings.show = show;
+  settings.season = ep.season;
+  settings.episode = ep.episode;
+  saveSettings();
+  $('recap-meta').textContent = 'Loading…';
+  $('btn-read-recap').disabled = true;
+
+  let g = force ? null : guideCache.get(show, ep);
+  if (!g && !apiKey) g = await demoGuide(show, ep);
+  if (!g && !apiKey) {
+    renderGuide(null);
+    $('recap-meta').textContent = 'Add a Gemini key in Settings to fetch recaps. Try "Harbor Lights" for an offline demo.';
+    return;
+  }
+  if (!g) {
+    try {
+      g = await fetchGuide({ apiKey, model: settings.model, show, ep });
+      guideCache.set(show, ep, g);
+      noteCall('recap');
+    } catch (err) {
+      $('recap-meta').textContent = `Could not get a recap: ${err.message}`;
+      return;
+    }
+  }
+  guide = g;
+  renderGuide(g);
+  applyReminders();
+  live.extraContext = guideContext(g);
+  announce(`Recap ready for ${show}, ${episodeLabel(ep)}.`);
+}
+
+async function demoGuide(show, ep) {
+  if (show.trim().toLowerCase() !== 'harbor lights') return null;
+  try {
+    const res = await fetch('samples/harbor-lights.guide.json');
+    const data = await res.json();
+    return { ...data, ep, sources: [], demo: true, createdAt: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+function renderGuide(g) {
+  const recapEl = $('recap');
+  recapEl.innerHTML = '';
+  $('characters').innerHTML = '';
+  $('sources').innerHTML = '';
+  $('sources-box').hidden = true;
+  $('search-widget').hidden = true;
+  if (!g) return;
+  for (const para of g.recap.split(/\n{2,}/)) {
+    const p = document.createElement('p');
+    p.textContent = para.trim();
+    recapEl.append(p);
+  }
+  const before = Number(g.ep.episode) === 1 ? (Number(g.ep.season) === 1 ? 'the premise' : `season ${g.ep.season - 1}`) : `${episodeLabel({ season: g.ep.season, episode: g.ep.episode - 1 })}`;
+  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${g.demo ? ' Offline demo.' : ''}`;
+  for (const c of g.characters) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    const n = document.createElement('span');
+    n.className = 'name';
+    n.textContent = c.name;
+    const w = document.createElement('span');
+    w.className = 'who';
+    w.textContent = c.who;
+    b.append(n, w);
+    if (c.last) {
+      const l = document.createElement('span');
+      l.className = 'last';
+      l.textContent = `Last seen: ${c.last}`;
+      b.append(l);
+    }
+    b.setAttribute('aria-label', `${c.name}. ${c.who}. ${c.last ? 'Last seen: ' + c.last : ''}`);
+    b.addEventListener('click', () => deliver(`${c.name}: ${c.who}.${c.last ? ' Last seen: ' + c.last + '.' : ''}`, 'REMIND'));
+    li.append(b);
+    $('characters').append(li);
+  }
+  if (g.sources && g.sources.length) {
+    for (const s of g.sources) {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = s.uri;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = s.title || s.uri;
+      li.append(a);
+      $('sources').append(li);
+    }
+    $('sources-box').hidden = false;
+  }
+  if (g.searchWidget) {
+    $('search-widget').srcdoc = g.searchWidget;
+    $('search-widget').hidden = false;
+    $('sources-box').hidden = false;
+  }
+  $('btn-read-recap').disabled = !g.recap;
+  $('btn-refresh-guide').disabled = !!g.demo || !apiKey;
+}
+
+$('btn-read-recap').addEventListener('click', readRecap);
+function readRecap() {
+  if (!guide || !guide.recap) return;
+  primeSpeech();
+  deliver(`Previously on ${guide.show}. ${guide.recap}`, 'RECAP', { long: true });
+}
+
+$('btn-next-ep').addEventListener('click', () => {
+  const show = $('show').value.trim();
+  if (!show) return;
+  const ep = currentEpisode();
+  watchLog.set(show, ep.season, ep.episode);
+  $('episode').value = ep.episode + 1;
+  refreshRecentShows();
+  showLastWatched();
+  announce(`Marked ${episodeLabel(ep)} as watched. Next up is episode ${ep.episode + 1}.`);
+  addHistory({ text: `Finished ${show} ${episodeLabel(ep)}.`, source: 'RECAP', status: 'note' });
+});
+
+// ---------------------------------------------------------------- ask buttons
+
+$('btn-who').addEventListener('click', () => ask('who'));
+$('btn-what').addEventListener('click', () => ask('what'));
+
+let lastHeard = '';
+let lastHeardAt = 0;
+
+async function ask(kind) {
+  primeSpeech();
+  if (askBusy) return;
+  const k = ASK_KINDS[kind];
+  if (!engine.running) {
+    deliver('Press Start listening first, so I can hear the show.', 'ASK');
+    return;
+  }
+  if (!apiKey) {
+    deliver(demoAnswer(kind), 'DEMO');
+    return;
+  }
+  const seconds = Math.min(k.seconds, engine.bufferedSeconds());
+  if (seconds < 3) {
+    deliver('Give me a few seconds of the show first.', 'ASK');
+    return;
+  }
+  askBusy = true;
+  const btn = $(kind === 'who' ? 'btn-who' : 'btn-what');
+  btn.classList.add('busy');
+  btn.setAttribute('aria-busy', 'true');
+  showAnswer('Listening back…', 'ASK', false);
+  const started = now();
+  try {
+    const samples = engine.getLatest(seconds);
+    const text = await askAboutClip({
+      apiKey,
+      model: settings.model,
+      kind,
+      samples,
+      show: guide?.show || $('show').value.trim(),
+      ep: guide?.ep || currentEpisode(),
+      guide,
+      recent: recentAnswers.slice(-3),
+    });
+    noteCall(`${((now() - started) / 1000).toFixed(1)} s`);
+    if (!text) throw new Error('No answer came back.');
+    recentAnswers.push(text);
+    deliver(text, 'ASK');
+  } catch (err) {
+    deliver(`Sorry, that didn't work. ${err.message}`, 'ASK');
+  } finally {
+    askBusy = false;
+    btn.classList.remove('busy');
+    btn.removeAttribute('aria-busy');
+  }
+}
+
+function demoAnswer(kind) {
+  if (guide && guide.characters.length) {
+    const recent = now() - lastHeardAt < 30000 ? lastHeard : '';
+    const hit = recent && guide.characters.find((c) => c.name.split(' ').some((p) => p.length > 2 && recent.toLowerCase().includes(p.toLowerCase())));
+    if (kind === 'who' && hit) return `Demo: I heard ${hit.name.split(' ')[0]}. ${reminderText(hit)}`;
+    if (kind === 'who') return `Demo: the main characters are ${guide.characters.slice(0, 3).map((c) => c.name).join(', ')}. Add a Gemini key to identify who is on screen.`;
+  }
+  return kind === 'who'
+    ? 'Demo mode: add a Gemini key in Settings and I will work out who is speaking from the audio.'
+    : 'Demo mode: add a Gemini key in Settings and I will summarize the last minute.';
+}
+
+// ---------------------------------------------------------------- reminders + transcripts
+
+transcriber.addEventListener('transcript', (e) => {
+  const { text, isFinal } = e.detail;
+  lastHeard = text;
+  lastHeardAt = now();
+  $('phrase-heard').textContent = text;
+  phrase.onTranscript(text, isFinal);
+  if (isFinal && settings.reminders && guide) {
+    const r = reminders.check(text, now());
+    if (r) deliver(r.text, 'REMIND');
+  }
+});
+transcriber.addEventListener('status', (e) => {
+  if (e.detail.error && e.detail.error !== 'no-speech' && e.detail.error !== 'aborted') {
+    $('phrase-status').textContent = `recognition error: ${e.detail.error}`;
+    if (e.detail.error === 'not-allowed') {
+      settings.reminders = false;
+      $('opt-reminders').checked = false;
+      $('phrase-toggle').checked = false;
+      phrase.enabled = false;
+      banner('Speech recognition was blocked, so name reminders and phrase sync are off.');
+    }
+  }
+});
+
+function applyReminders() {
+  reminders.setCharacters(guide ? guide.characters : []);
+  const want = settings.reminders && engine.running;
+  if (want) {
+    if (!transcriber.acquire('reminders')) {
+      banner('This browser has no speech recognition, so name reminders are unavailable. Try Chrome, Edge or Safari.', 'info');
+      settings.reminders = false;
+      $('opt-reminders').checked = false;
+    }
+  } else {
+    transcriber.release('reminders');
+  }
+}
+
+// ---------------------------------------------------------------- scene narration + mode
+
+live.busy = () => director.queue.hasSource('LIVE') || director.queue.hasSource('DEMO') || speaker.speaking;
+live.addEventListener('narration', (e) => {
+  const source = e.detail.demo ? 'DEMO' : 'LIVE';
+  if (!e.detail.demo) noteCall(`${(e.detail.latencyMs / 1000).toFixed(1)} s`);
+  director.enqueue({ text: e.detail.text, source, now: now(), meta: { demo: e.detail.demo } });
+});
+live.addEventListener('silent', (e) => {
+  if (!live.demo) noteCall(`${(e.detail.latencyMs / 1000).toFixed(1)} s, nothing new`);
+});
+live.addEventListener('error', (e) => {
+  noteCall('error');
+  banner(`Scene narration: ${e.detail.message}`);
+  if (!live.running) {
+    settings.scene = false;
+    $('opt-scene').checked = false;
+    saveSettings();
+  }
+});
+
+function updateMode(force = false) {
+  const m = effectiveMode({
+    setting: 'auto',
+    scriptLoaded: !!player.script,
+    locked: player.locked,
+    playing: player.playing,
+    ended: player.ended,
+    syncLost,
+  });
+  const key = m.mode + '|' + m.reason + '|' + settings.scene + '|' + engine.running;
+  if (!force && currentMode && currentMode.key === key) return;
+  const prev = currentMode;
+  currentMode = { ...m, key };
+  if (m.mode === 'live' && settings.scene && engine.running) live.start();
+  else live.stop();
+  if (prev && prev.mode !== m.mode && player.script) {
+    addHistory({ text: m.mode === 'sync' ? 'Following the script.' : `Script paused: ${m.reason.toLowerCase()}.`, source: m.mode === 'sync' ? 'SYNC' : 'LIVE', status: 'note' });
+    announce(m.mode === 'sync' ? 'Synced to script' : m.reason);
+  }
+}
+
+// ---------------------------------------------------------------- script player
+
+player.addEventListener('cue', (e) => {
+  if (currentMode && currentMode.mode === 'sync') {
+    director.enqueue({ text: e.detail.cue.text, source: 'SYNC', now: now(), meta: { pos: e.detail.cue.start } });
+  }
+});
+player.addEventListener('seek', () => {
+  director.queue.clear('SYNC');
+  updateTransport(true);
+});
+player.addEventListener('state', () => updateTransport(true));
+player.addEventListener('ended', () => addHistory({ text: 'End of script.', source: 'SYNC', status: 'note' }));
+
+phrase.addEventListener('jump', (e) => {
+  syncLost = false;
+  const { cue, delta } = e.detail;
+  $('phrase-status').textContent = `locked to “${cue.text}” (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} s)`;
+  addHistory({ text: `Jumped to ${formatTimestamp(player.position())} on “${cue.text}”`, source: 'SYNC', status: 'note' });
+});
+phrase.addEventListener('confirm', (e) => {
+  syncLost = false;
+  $('phrase-status').textContent = `in sync (“${e.detail.cue.text}”)`;
+});
+phrase.addEventListener('miss', (e) => {
+  if (e.detail.misses >= 3 && player.locked && !syncLost) {
+    syncLost = true;
+    $('phrase-status').textContent = 'lost: dialogue does not match the script';
+  }
+});
+
+function loadScript(text, label) {
+  try {
+    const script = parseCueFile(text);
+    if (!script.cues.length) throw new Error('No cues found.');
+    player.load(script);
+    syncLost = false;
+    $('script-info').textContent = `${script.title || label}: ${script.counts.description} descriptions, ${script.counts.dialogue} dialogue lines, ${formatTimestamp(script.duration)}.`;
+    ['btn-play', 'btn-back', 'btn-fwd', 'scrub'].forEach((id) => ($(id).disabled = false));
+    $('phrase-toggle').disabled = !speechRecognitionSupported();
+    $('scrub').max = script.duration.toFixed(1);
+    updateTransport(true);
+  } catch (err) {
+    $('script-info').textContent = `Could not read that file: ${err.message}`;
+  }
+}
+
+$('sample-select').addEventListener('change', async (e) => {
+  if (!e.target.value) return;
+  const res = await fetch(e.target.value);
+  loadScript(await res.text(), e.target.selectedOptions[0].textContent);
+});
+$('file-input').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (f) loadScript(await f.text(), f.name);
+  e.target.value = '';
+});
+$('subs-input').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || !player.script) {
+    $('script-info').textContent = 'Load a script first, then add its subtitles.';
+    return;
+  }
+  const merged = withDialogueAnchors(player.script, await f.text());
+  const pos = player.position();
+  const wasPlaying = player.playing;
+  player.load(merged);
+  player.seek(pos, { silent: true });
+  if (wasPlaying) player.play();
+  $('script-info').textContent = `${merged.title || 'Script'}: ${merged.counts.description} descriptions, ${merged.counts.dialogue} dialogue lines (subtitles added).`;
+});
+$('btn-paste').addEventListener('click', () => loadScript($('paste-area').value, 'Pasted script'));
+$('btn-play').addEventListener('click', togglePlay);
+function togglePlay() {
+  if (!player.script) return;
+  primeSpeech();
+  if (player.playing) player.pause();
+  else {
+    if (player.ended) player.seek(0);
+    syncLost = false;
+    player.play();
+  }
+  if (!engine.running) ensureIdleLoop();
+}
+$('btn-back').addEventListener('click', () => player.nudge(-0.5));
+$('btn-fwd').addEventListener('click', () => player.nudge(0.5));
+let scrubbing = false;
+$('scrub').addEventListener('input', (e) => {
+  scrubbing = true;
+  $('timecode').textContent = `${formatTimestamp(Number(e.target.value), true)} / ${formatTimestamp(player.duration)}`;
+});
+$('scrub').addEventListener('change', (e) => {
+  scrubbing = false;
+  player.seek(Number(e.target.value), { lock: true });
+});
+$('phrase-toggle').addEventListener('change', (e) => {
+  phrase.enabled = e.target.checked;
+  if (e.target.checked) {
+    if (!transcriber.acquire('phrase')) {
+      e.target.checked = false;
+      phrase.enabled = false;
+      return;
+    }
+    $('phrase-status').textContent = 'listening for known lines';
+  } else {
+    transcriber.release('phrase');
+    $('phrase-status').textContent = 'off';
+  }
+});
+
+let lastTransport = 0;
+function updateTransport(force = false) {
+  const t = now();
+  if (!force && t - lastTransport < 100) return;
+  lastTransport = t;
+  const pos = player.position();
+  $('btn-play').textContent = player.playing ? 'Pause' : 'Play';
+  if (!scrubbing) {
+    $('scrub').value = pos.toFixed(1);
+    $('timecode').textContent = `${formatTimestamp(pos, true)} / ${formatTimestamp(player.duration)}`;
+  }
+}
+
+// ---------------------------------------------------------------- status + meter
+
+function renderStatus() {
+  const badge = $('badge-status');
+  let text;
+  let cls;
+  if (calibrator.running) {
+    text = `Calibrating ${Math.round(calibrator.progress(now()) * 100)}%`;
+    cls = 'calibrating';
+  } else if (speaker.speaking) {
+    text = 'Narrating';
+    cls = 'narrating';
+  } else if (!engine.running) {
+    text = 'Mic off';
+    cls = 'off';
+  } else if (lastGate.active) {
+    text = director.queue.length ? 'Dialogue detected — waiting' : 'Dialogue detected';
+    cls = 'waiting';
+  } else {
+    text = 'Listening';
+    cls = 'listening';
+  }
+  if (badge.textContent !== text) badge.textContent = text;
+  badge.className = 'badge ' + cls;
+
+  const modeBadge = $('badge-mode');
+  let mt = 'Companion';
+  let mc = 'mode';
+  if (currentMode && currentMode.mode === 'sync') {
+    mt = 'Synced';
+    mc = 'mode synced';
+  } else if (player.script && syncLost) {
+    mt = 'Sync lost';
+    mc = 'mode lost';
+  } else if (settings.scene && engine.running) {
+    mt = apiKey ? 'Live AI' : 'Live AI · Demo';
+  }
+  if (!apiKey) mt += mt === 'Companion' ? ' · Demo' : '';
+  if (modeBadge.textContent !== mt) modeBadge.textContent = mt;
+  modeBadge.className = 'badge ' + mc;
+
+  $('level-db').textContent = engine.running ? engine.levelDb.toFixed(0) : '—';
+  $('floor-db').textContent = settings.floorDb != null ? settings.floorDb.toFixed(0) : '—';
+  $('quiet-ms').textContent = engine.running ? (lastGate.active ? 'no' : `${(Math.min(lastGate.quietMs, 9999) / 1000).toFixed(1)} s`) : '—';
+  $('speechlike').textContent = engine.running ? (gate.speechLike ? 'yes' : 'no') : '—';
+  const q = director.queue.items;
+  $('queue-view').textContent = q.length ? `${q.length}: “${q[0].text.slice(0, 60)}${q[0].text.length > 60 ? '…' : ''}”` : 'nothing';
+  $('engine-label').textContent = apiKey ? `Gemini (${settings.model})` : 'Demo (offline)';
+}
+
+const wave = new Float32Array(2048);
+const meterHistory = [];
+function drawMeter() {
+  const canvas = $('meter');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#07090d';
+  ctx.fillRect(0, 0, w, h);
+  const barW = 26;
+  const plotW = w - barW - 12;
+  const dbToY = (db) => h - ((Math.max(-90, Math.min(0, db)) + 90) / 90) * h;
+
+  if (engine.running) {
+    meterHistory.push({ db: engine.levelDb, active: lastGate.active });
+    if (meterHistory.length > plotW) meterHistory.shift();
+  }
+  for (let i = 0; i < meterHistory.length; i++) {
+    const m = meterHistory[i];
+    const y = dbToY(m.db);
+    ctx.fillStyle = m.active ? 'rgba(255,176,32,0.55)' : 'rgba(61,220,132,0.35)';
+    ctx.fillRect(plotW - meterHistory.length + i, y, 1, h - y);
+  }
+  engine.getWaveform(wave);
+  ctx.strokeStyle = 'rgba(244,246,251,0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let i = 0; i < wave.length; i += 4) {
+    const x = (i / wave.length) * plotW;
+    const y = h / 2 - wave[i] * h * 0.45;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  const ty = dbToY(gate.thresholdDb);
+  ctx.strokeStyle = '#ffd23f';
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.moveTo(0, ty);
+  ctx.lineTo(w, ty);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (settings.floorDb != null) {
+    const fy = dbToY(settings.floorDb);
+    ctx.strokeStyle = 'rgba(169,178,198,0.7)';
+    ctx.beginPath();
+    ctx.moveTo(0, fy);
+    ctx.lineTo(w, fy);
+    ctx.stroke();
+  }
+  const ly = dbToY(engine.running ? engine.levelDb : -90);
+  ctx.fillStyle = '#1b2130';
+  ctx.fillRect(w - barW, 0, barW, h);
+  ctx.fillStyle = lastGate.active ? '#ffb020' : '#3ddc84';
+  ctx.fillRect(w - barW, ly, barW, h - ly);
+  ctx.fillStyle = '#a9b2c6';
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.fillText('threshold', 6, Math.max(12, ty - 4));
+}
+
+// ---------------------------------------------------------------- settings wiring
+
+function bindRange(id, outId, fmt, apply) {
+  const el = $(id);
+  el.value = settings[id];
+  const set = () => {
+    const v = Number(el.value);
+    settings[id] = v;
+    $(outId).textContent = fmt(v);
+    apply(v);
+    saveSettings();
+  };
+  el.addEventListener('input', set);
+  $(outId).textContent = fmt(settings[id]);
+  apply(settings[id]);
+}
+
+bindRange('threshold', 'threshold-out', (v) => `${v} dB`, (v) => (gate.thresholdDb = v));
+bindRange('gap', 'gap-out', (v) => `${v} ms`, (v) => (gate.minGapMs = v));
+bindRange('rate', 'rate-out', (v) => `${v.toFixed(2)}×`, (v) => (speaker.rate = v));
+bindRange('pitch', 'pitch-out', (v) => v.toFixed(2), (v) => (speaker.pitch = v));
+bindRange('volume', 'volume-out', (v) => `${Math.round(v * 100)}%`, (v) => (speaker.volume = v));
+bindRange('margin', 'margin-out', (v) => `${v} dB`, () => {});
+bindRange('budget', 'budget-out', (v) => `${v}`, (v) => (live.maxPerMinute = v));
+bindRange('window', 'window-out', (v) => `${v} s`, (v) => (live.windowSec = v));
+bindRange('context', 'context-out', (v) => `${v}`, (v) => (live.contextSize = v));
+if (settings.floorDb != null) live.floorDb = settings.floorDb;
+
+function bindToggle(id, key, apply) {
+  const el = $(id);
+  el.checked = !!settings[key];
+  el.addEventListener('change', () => {
+    settings[key] = el.checked;
+    saveSettings();
+    apply(el.checked);
+  });
+}
+bindToggle('opt-speech-aware', 'speechAware', (v) => (gate.speechAware = v));
+gate.speechAware = settings.speechAware;
+bindToggle('opt-speak', 'speak', () => {});
+bindToggle('opt-reminders', 'reminders', () => applyReminders());
+bindToggle('opt-scene', 'scene', () => updateMode(true));
+
+for (const r of document.querySelectorAll('input[name="interrupt"]')) {
+  r.checked = r.value === settings.interrupt;
+  r.addEventListener('change', () => {
+    settings.interrupt = r.value;
+    director.interruptMode = r.value;
+    saveSettings();
+  });
+}
+
+$('model').value = settings.model;
+$('model').addEventListener('change', () => {
+  settings.model = $('model').value.trim() || DEFAULT_MODEL;
+  $('model').value = settings.model;
+  live.model = settings.model;
+  saveSettings();
+});
+live.model = settings.model;
+
+$('api-key').value = apiKey ? '••••••••' : '';
+live.apiKey = apiKey;
+$('key-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $('api-key').value.trim();
+  if (!v || v.startsWith('•')) return;
+  apiKey = v;
+  sessionStorage.setItem(KEY_KEY, v);
+  live.apiKey = v;
+  $('api-key').value = '••••••••';
+  banner(null);
+  announce('Gemini key saved for this session.');
+  $('btn-refresh-guide').disabled = !guide || !!guide.demo;
+});
+$('btn-clear-key').addEventListener('click', () => {
+  apiKey = '';
+  sessionStorage.removeItem(KEY_KEY);
+  live.apiKey = '';
+  $('api-key').value = '';
+  announce('Key cleared. Demo mode.');
+});
+
+function noteCall(text) {
+  $('last-call').textContent = `${text} at ${clockTime()}`;
+}
+
+function fillVoices() {
+  const sel = $('voice');
+  const voices = speaker.voices;
+  sel.innerHTML = '';
+  const def = document.createElement('option');
+  def.value = '';
+  def.textContent = 'System default';
+  sel.append(def);
+  const lang = (navigator.language || 'en').slice(0, 2);
+  const sorted = [...voices].sort((a, b) => (b.lang.startsWith(lang) - a.lang.startsWith(lang)) || a.name.localeCompare(b.name));
+  for (const v of sorted) {
+    const o = document.createElement('option');
+    o.value = v.voiceURI;
+    o.textContent = `${v.name} (${v.lang})${v.localService ? '' : ' · online'}`;
+    sel.append(o);
+  }
+  sel.value = settings.voiceURI;
+  speaker.voiceURI = settings.voiceURI;
+}
+speaker.addEventListener('voices', fillVoices);
+fillVoices();
+$('voice').addEventListener('change', () => {
+  settings.voiceURI = $('voice').value;
+  speaker.voiceURI = settings.voiceURI;
+  saveSettings();
+});
+$('btn-test-voice').addEventListener('click', () => {
+  primeSpeech();
+  deliver('This is how answers will sound.', 'ASK');
+});
+
+$('show-skipped').addEventListener('change', (e) => $('history').classList.toggle('show-skipped', e.target.checked));
+$('btn-clear-history').addEventListener('click', () => {
+  history.length = 0;
+  $('history').innerHTML = '';
+});
+$('btn-export').addEventListener('click', () => {
+  const lines = history.map((h) => `${h.at.toISOString()}\t[${SOURCE_LABEL[h.source] || h.source}]\t${h.status}\t${h.text}`);
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `companion-history-${new Date().toISOString().slice(0, 10)}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'w') ask('who');
+  else if (k === 'h') ask('what');
+  else if (k === 'r') readRecap();
+  else if (k === 's') stopTalking();
+  else if (e.key === ' ' && player.script && !e.target.closest('button')) {
+    e.preventDefault();
+    togglePlay();
+  } else return;
+});
+
+// ---------------------------------------------------------------- startup
+
+if (!speaker.supported) banner('This browser cannot speak text aloud. Answers will appear on screen only.', 'info');
+if (!window.isSecureContext) banner('The microphone needs HTTPS or localhost. Open this page from a secure address.');
+$('show').value = settings.show;
+$('season').value = settings.season;
+$('episode').value = settings.episode;
+refreshRecentShows();
+showLastWatched();
+if (settings.show) loadGuide(false);
+ensureIdleLoop();
+updateMode(true);
+requestAnimationFrame(frameLoop);
+
+window.__companion = { engine, gate, director, speaker, player, live, reminders, transcriber, settings };

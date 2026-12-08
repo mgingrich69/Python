@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://generativelanguage.googleapis.com; img-src 'self' data: https:; media-src 'self' blob: mediastream:; frame-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0d12">
+  <title>Series Companion</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#answer">Skip to answer</a>
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+  <header class="top">
+    <div class="brand">
+      <h1>Series Companion</h1>
+      <p class="sub">Catch up on the story, and ask who's who while you watch. Speaks only in the gaps between dialogue.</p>
+    </div>
+    <div class="badges">
+      <span id="badge-status" class="badge off">Mic off</span>
+      <span id="badge-mode" class="badge mode">Companion</span>
+    </div>
+    <button id="btn-start" class="btn primary big" type="button">Start listening</button>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main class="grid">
+    <section class="card show-card" aria-labelledby="show-h">
+      <h2 id="show-h">What are you watching?</h2>
+      <form id="show-form" class="row" autocomplete="off">
+        <label class="field grow">
+          <span>Show</span>
+          <input id="show" type="text" list="recent-shows" placeholder="e.g. Harbor Lights" required>
+          <datalist id="recent-shows"></datalist>
+        </label>
+        <label class="field num">
+          <span>Season</span>
+          <input id="season" type="number" min="1" max="99" value="1" inputmode="numeric">
+        </label>
+        <label class="field num">
+          <span>Episode</span>
+          <input id="episode" type="number" min="1" max="999" value="1" inputmode="numeric">
+        </label>
+        <button class="btn primary" type="submit">Get recap</button>
+      </form>
+      <p id="last-watched" class="muted small"></p>
+      <div class="row tight">
+        <button id="btn-read-recap" class="btn" type="button" disabled>Read recap aloud</button>
+        <button id="btn-next-ep" class="btn" type="button">Finished this episode</button>
+        <button id="btn-refresh-guide" class="btn" type="button" disabled>Refresh recap</button>
+      </div>
+    </section>
+
+    <section class="card ask-card" aria-labelledby="ask-h">
+      <h2 id="ask-h">Ask while watching</h2>
+      <div class="ask-buttons">
+        <button id="btn-who" class="btn ask" type="button" aria-keyshortcuts="W">Who's that?</button>
+        <button id="btn-what" class="btn ask" type="button" aria-keyshortcuts="H">What just happened?</button>
+      </div>
+      <div class="answer-box">
+        <div class="caption-meta">
+          <span id="answer-source" class="tag">Ready</span>
+          <span id="answer-time" class="muted small"></span>
+        </div>
+        <p id="answer" class="caption" tabindex="-1">Press Start listening, then tap a button when you need a reminder.</p>
+        <div class="row tight">
+          <button id="btn-stop-talking" class="btn" type="button" aria-keyshortcuts="S">Stop talking</button>
+          <span class="muted small">Waiting to speak: <span id="queue-view">nothing</span></span>
+        </div>
+      </div>
+      <div class="toggles">
+        <label class="toggle"><input id="opt-speak" type="checkbox" checked><span>Speak answers aloud</span></label>
+        <label class="toggle"><input id="opt-reminders" type="checkbox"><span>Name reminders</span></label>
+        <label class="toggle"><input id="opt-scene" type="checkbox"><span>Scene narration (AI)</span></label>
+      </div>
+      <p class="hint">Name reminders listen for character names and say who they are, at most once every 20 minutes per character. They use the browser's speech recognition, which may send audio to Google or Apple.</p>
+    </section>
+
+    <section class="card recap-card" aria-labelledby="recap-h">
+      <h2 id="recap-h">Story so far</h2>
+      <p id="recap-meta" class="muted small">Enter a show and the episode you are about to watch.</p>
+      <div id="recap" class="recap"></div>
+      <h3 class="sub-h">Characters</h3>
+      <ul id="characters" class="characters"></ul>
+      <details id="sources-box" hidden>
+        <summary>Sources</summary>
+        <ul id="sources" class="sources"></ul>
+        <iframe id="search-widget" class="search-widget" title="Google Search suggestions" sandbox="allow-popups allow-popups-to-escape-sandbox" hidden></iframe>
+      </details>
+      <p class="hint">Recaps only cover episodes before the one you picked. Search results can occasionally leak later events.</p>
+    </section>
+
+    <section class="card meter-card" aria-labelledby="meter-h">
+      <h2 id="meter-h">Room audio</h2>
+      <canvas id="meter" width="800" height="180" aria-label="Live audio waveform and level meter" role="img"></canvas>
+      <div class="meter-readout">
+        <span>Level <strong id="level-db">—</strong> dB</span>
+        <span>Floor <strong id="floor-db">—</strong> dB</span>
+        <span>Quiet <strong id="quiet-ms">—</strong></span>
+        <span>Speech-like <strong id="speechlike">—</strong></span>
+      </div>
+      <label class="field">
+        <span>Dialogue threshold <output id="threshold-out">-45 dB</output></span>
+        <input id="threshold" type="range" min="-90" max="-10" step="1" value="-45">
+      </label>
+      <div class="row">
+        <button id="btn-calibrate" class="btn" type="button" disabled>Calibrate room (3 s of quiet)</button>
+        <label class="field compact">
+          <span>Quiet gap before speaking <output id="gap-out">400 ms</output></span>
+          <input id="gap" type="range" min="200" max="1500" step="50" value="400">
+        </label>
+      </div>
+      <label class="toggle small"><input id="opt-speech-aware" type="checkbox" checked><span>Let music and sound effects through (only dialogue blocks speech)</span></label>
+      <p class="hint">Pause or mute the TV while calibrating. Speech starts only after the room stays under the threshold for the gap time.</p>
+    </section>
+
+    <section class="card history-card" aria-labelledby="history-h">
+      <div class="history-head">
+        <h2 id="history-h">History</h2>
+        <div class="row tight">
+          <label class="toggle small"><input id="show-skipped" type="checkbox"><span>Show skipped</span></label>
+          <button id="btn-export" class="btn" type="button">Export</button>
+          <button id="btn-clear-history" class="btn" type="button">Clear</button>
+        </div>
+      </div>
+      <ol id="history" class="history" aria-label="Narration history"></ol>
+    </section>
+
+    <section class="card settings-card" aria-labelledby="settings-h">
+      <h2 id="settings-h">Settings</h2>
+      <details open>
+        <summary>Gemini</summary>
+        <form id="key-form" class="row" autocomplete="off">
+          <label class="field grow">
+            <span>API key (kept in this tab's session only)</span>
+            <input id="api-key" type="password" placeholder="Empty = offline demo" spellcheck="false" autocomplete="off">
+          </label>
+          <button class="btn" type="submit">Save</button>
+          <button id="btn-clear-key" class="btn" type="button">Clear</button>
+        </form>
+        <p class="small">Engine: <strong id="engine-label">Demo (offline)</strong> · Last call: <span id="last-call">—</span></p>
+        <div class="row">
+          <label class="field grow">
+            <span>Model</span>
+            <input id="model" type="text" spellcheck="false">
+          </label>
+          <label class="field compact">
+            <span>Max AI calls per minute <output id="budget-out">12</output></span>
+            <input id="budget" type="range" min="2" max="30" step="1" value="12">
+          </label>
+        </div>
+      </details>
+      <details>
+        <summary>Voice</summary>
+        <label class="field">
+          <span>Voice</span>
+          <select id="voice"></select>
+        </label>
+        <div class="row">
+          <label class="field compact">
+            <span>Rate <output id="rate-out">1.0×</output></span>
+            <input id="rate" type="range" min="0.8" max="1.5" step="0.05" value="1">
+          </label>
+          <label class="field compact">
+            <span>Pitch <output id="pitch-out">1.0</output></span>
+            <input id="pitch" type="range" min="0.5" max="2" step="0.05" value="1">
+          </label>
+          <label class="field compact">
+            <span>Volume <output id="volume-out">100%</output></span>
+            <input id="volume" type="range" min="0.2" max="1" step="0.05" value="1">
+          </label>
+        </div>
+        <fieldset class="field">
+          <legend>When dialogue starts mid-sentence</legend>
+          <div class="segmented">
+            <label><input type="radio" name="interrupt" value="pause" checked><span>Pause, then finish</span></label>
+            <label><input type="radio" name="interrupt" value="cancel"><span>Cancel</span></label>
+            <label><input type="radio" name="interrupt" value="off"><span>Never interrupt</span></label>
+          </div>
+        </fieldset>
+        <label class="field">
+          <span>Speaker bleed margin <output id="margin-out">6 dB</output></span>
+          <input id="margin" type="range" min="0" max="20" step="1" value="6">
+        </label>
+        <p class="hint">Stops the companion's own voice from counting as dialogue when it plays through speakers. Use 0 with headphones.</p>
+        <button id="btn-test-voice" class="btn" type="button">Test voice</button>
+      </details>
+      <details>
+        <summary>Scene narration</summary>
+        <label class="field">
+          <span>Audio window <output id="window-out">5 s</output></span>
+          <input id="window" type="range" min="4" max="8" step="1" value="5">
+        </label>
+        <label class="field">
+          <span>Context lines <output id="context-out">4</output></span>
+          <input id="context" type="range" min="3" max="5" step="1" value="4">
+        </label>
+        <p class="hint">Describes what is probably on screen from sound alone, using character names from the recap. It is a guess, and costs one AI call every few seconds.</p>
+      </details>
+      <details id="script-box">
+        <summary>Described script (.vtt / .srt)</summary>
+        <div class="row">
+          <label class="field grow">
+            <span>Sample</span>
+            <select id="sample-select">
+              <option value="">Choose a sample…</option>
+              <option value="samples/harbor-lights-s01e01.vtt">Harbor Lights S1 E1 (demo)</option>
+            </select>
+          </label>
+          <label class="btn file-btn">Load script<input id="file-input" type="file" accept=".vtt,.srt,text/vtt,text/plain"></label>
+          <label class="btn file-btn">Add subtitles<input id="subs-input" type="file" accept=".vtt,.srt,text/vtt,text/plain"></label>
+        </div>
+        <details>
+          <summary>Paste a script</summary>
+          <textarea id="paste-area" rows="6" placeholder="WEBVTT&#10;&#10;00:00:01.000 --> 00:00:03.000&#10;A lighthouse beam sweeps across the harbor."></textarea>
+          <button id="btn-paste" class="btn" type="button">Load pasted script</button>
+        </details>
+        <p id="script-info" class="muted small">No script loaded.</p>
+        <div class="transport">
+          <button id="btn-back" class="btn" type="button" aria-label="Nudge back half a second" disabled>−0.5 s</button>
+          <button id="btn-play" class="btn primary" type="button" disabled aria-keyshortcuts="Space">Play</button>
+          <button id="btn-fwd" class="btn" type="button" aria-label="Nudge forward half a second" disabled>+0.5 s</button>
+          <span id="timecode" class="timecode">0:00.0 / 0:00</span>
+        </div>
+        <input id="scrub" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Timecode scrub">
+        <label class="toggle"><input id="phrase-toggle" type="checkbox" disabled><span>Phrase sync (jump when a known line is heard)</span></label>
+        <p class="small">Heard: <span id="phrase-heard" class="muted">—</span></p>
+        <p class="small">Sync: <span id="phrase-status" class="muted">off</span></p>
+      </details>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Audio stays in memory and is never saved. When you ask a question or turn on scene narration, a short clip is sent to Google's Gemini API with your key. Shortcuts: W who's that, H what happened, R read recap, S stop talking, Space play script.</p>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
