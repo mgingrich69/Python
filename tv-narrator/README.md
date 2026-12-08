@@ -4,7 +4,7 @@ A browser app for picking a TV series back up after weeks or months away. Set a 
 
 - **Recap the story so far** for the episode you are about to watch, with no spoilers, and read it aloud.
 - **List the main characters**: who they are, how they relate, and where you last saw them.
-- **Answer "Who's that?" and "What just happened?"** with one tap, by listening back to the last minute or two of the show (the app keeps the last 3 minutes and waits until it has heard enough before asking).
+- **Answer "Who's that?" and "What just happened?"** with one tap, by listening back to the last minute or two of the show (the app keeps the last 3 minutes and waits until it has heard enough before asking). When "Who's that?" names someone missing from the character list, they are added, marked "added", and carried into later episodes of the show.
 - **Remind you who someone is** when their name comes up in dialogue (optional, once every 20 minutes per character at most).
 - **Remember where you left off** in each show.
 

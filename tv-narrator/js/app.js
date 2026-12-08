@@ -20,6 +20,8 @@ import {
   guideContext,
   timeSince,
   episodeLabel,
+  CharacterExtras,
+  findCharacter,
 } from './companion.js';
 
 const $ = (id) => document.getElementById(id);
@@ -74,6 +76,7 @@ const phrase = new PhraseSync(player);
 const live = new LiveListener(engine);
 const watchLog = new WatchLog();
 const guideCache = new GuideCache();
+const extras = new CharacterExtras();
 const reminders = new NameReminders();
 
 let apiKey = localStorage.getItem(KEY_KEY) || sessionStorage.getItem(KEY_KEY) || '';
@@ -439,6 +442,7 @@ async function loadGuide(force) {
     }
   }
   guide = g;
+  if (!g.demo) extras.mergeInto(g);
   renderGuide(g);
   updateNowWatching();
   applyReminders();
@@ -488,6 +492,12 @@ function renderGuide(g) {
     const w = document.createElement('span');
     w.className = 'who';
     w.textContent = c.who;
+    if (c.added) {
+      const tag = document.createElement('span');
+      tag.className = 'added-tag';
+      tag.textContent = 'added';
+      n.append(' ', tag);
+    }
     b.append(n, w);
     if (c.last) {
       const l = document.createElement('span');
@@ -538,7 +548,10 @@ $('btn-next-ep').addEventListener('click', () => {
   settings.episode = ep.episode + 1;
   saveSettings();
   guide = guideCache.get(show, { season: ep.season, episode: ep.episode + 1 }) || null;
-  if (guide) renderGuide(guide);
+  if (guide) {
+    extras.mergeInto(guide);
+    renderGuide(guide);
+  }
   else {
     renderGuide(null);
     $('recap-meta').textContent = 'Press Get recap before the next episode.';
@@ -676,7 +689,7 @@ async function runAsk(kind) {
   const started = now();
   try {
     const samples = engine.getLatest(seconds);
-    const text = await askAboutClip({
+    const { answer: text, character } = await askAboutClip({
       apiKey,
       model: settings.model,
       kind,
@@ -692,6 +705,7 @@ async function runAsk(kind) {
     if (!text) throw new Error('No answer came back.');
     recentAnswers.push(text);
     deliver(text, 'ASK');
+    if (kind === 'who' && character) addSpottedCharacter(character);
   } catch (err) {
     deliver(isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : [500, 502, 503, 504].includes(err.status) ? 'Google\'s Gemini servers are busy right now. Try again in a few minutes.' : `Sorry, that didn't work. ${err.message}`, 'ASK');
   } finally {
@@ -699,6 +713,20 @@ async function runAsk(kind) {
     btn.classList.remove('busy');
     btn.removeAttribute('aria-busy');
   }
+}
+
+// A character "Who's that?" identified who isn't in the list yet is added to
+// this episode's guide and remembered for later episodes of the show.
+function addSpottedCharacter(character) {
+  if (!guide || guide.demo || findCharacter(guide.characters, character.name)) return;
+  const c = { ...character, last: `Spotted while watching ${episodeLabel(guide.ep)}`, added: true, ep: guide.ep };
+  guide.characters.push(c);
+  guideCache.set(guide.show, guide.ep, guide);
+  extras.add(guide.show, c);
+  renderGuide(guide);
+  applyReminders();
+  live.extraContext = guideContext(guide);
+  announce(`Added ${c.name} to the character list.`);
 }
 
 function demoAnswer(kind) {

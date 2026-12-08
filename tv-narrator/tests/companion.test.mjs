@@ -141,3 +141,23 @@ test('parseGuide handles markdown headings, tables and bullets', () => {
   assert.equal(bare.recap, 'Just a recap paragraph.');
   assert.equal(bare.characters[0].name, 'Ana');
 });
+
+import { splitCharacterLine, findCharacter, CharacterExtras } from '../js/companion.js';
+test('who answers carry a character line that is stripped and parsed', () => {
+  const r = splitCharacterLine('That is Isildur, Elendil\'s son.\nCHARACTER: Isildur | Númenórean sailor, son of Elendil');
+  assert.equal(r.answer, "That is Isildur, Elendil's son.");
+  assert.deepEqual(r.character, { name: 'Isildur', who: 'Númenórean sailor, son of Elendil' });
+  assert.equal(splitCharacterLine('Not sure.\n**CHARACTER:** none').character, null);
+  assert.equal(splitCharacterLine('Just text').answer, 'Just text');
+});
+test('findCharacter matches on name parts and extras never leak backwards', () => {
+  const chars = [{ name: 'Galadriel', who: 'x' }, { name: 'Elrond Half-elven', who: 'y' }];
+  assert.ok(findCharacter(chars, 'Elrond'));
+  assert.equal(findCharacter(chars, 'Isildur'), null);
+  const extras = new CharacterExtras(new MemStorage());
+  extras.add('Show', { name: 'Isildur', who: 'sailor', ep: { season: 1, episode: 4 } });
+  const early = { show: 'Show', ep: { season: 1, episode: 3 }, characters: [] };
+  const later = { show: 'show ', ep: { season: 2, episode: 1 }, characters: [] };
+  assert.equal(extras.mergeInto(early), 0);
+  assert.equal(extras.mergeInto(later), 1);
+});

@@ -222,12 +222,75 @@ export async function askAboutClip({ apiKey, model, kind, samples, show, ep, gui
     apiKey,
     model,
     system,
-    parts: [audioPart(samples), { text: `The clip is the last ${Math.round(samples.length / 16000)} seconds.\n\n${guideContext(guide)}${words}${prior}\n\n${k.task}` }],
+    parts: [audioPart(samples), { text: `The clip is the last ${Math.round(samples.length / 16000)} seconds.\n\n${guideContext(guide)}${words}${prior}\n\n${k.task}${kind === 'who' ? '\n\n' + CHARACTER_LINE : ''}` }],
     temperature: 0.3,
     maxOutputTokens: 1200,
     signal,
   });
-  return text.replace(/\s+/g, ' ').trim();
+  return splitCharacterLine(text);
+}
+
+// "Who's that?" answers end with a machine-readable line naming the
+// character, so new people can be added to the character list.
+export const CHARACTER_LINE = `After your answer, on its own final line, write exactly:
+CHARACTER: Name | who they are and how they relate to others, max 15 words, only what is known by now
+or CHARACTER: none
+if you are not reasonably sure who it is. This line is not read aloud.`;
+
+export function splitCharacterLine(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const m = raw.match(/^\s*\**\s*CHARACTER\s*\**\s*:\s*(.*)$/im);
+  const answer = (m ? raw.slice(0, m.index) + raw.slice(m.index + m[0].length) : raw).replace(/\s+/g, ' ').trim();
+  let character = null;
+  if (m) {
+    const [name, who] = m[1].replace(/\*\*/g, '').split('|').map((x) => (x || '').trim());
+    if (name && who && !/^(none|unknown|n\/a)\b/i.test(name) && name.length < 60) character = { name, who: who.replace(/\.$/, '') };
+  }
+  return { answer, character };
+}
+
+const nameTokens = (name) =>
+  normalizeWords(name).filter((t) => t.length > 2 && !COMMON.has(t));
+
+export function findCharacter(characters, name) {
+  const want = nameTokens(name);
+  if (!want.length) return null;
+  return characters.find((c) => nameTokens(c.name).some((t) => want.includes(t))) || null;
+}
+
+// Characters added while watching, kept per show so they carry over to later
+// episodes (never to earlier ones).
+export class CharacterExtras {
+  constructor(storage = globalThis.localStorage, prefix = 'tvn.extras.') {
+    this.storage = storage;
+    this.prefix = prefix;
+  }
+  key(show) {
+    return this.prefix + show.trim().toLowerCase();
+  }
+  list(show) {
+    try {
+      return JSON.parse(this.storage.getItem(this.key(show))) || [];
+    } catch {
+      return [];
+    }
+  }
+  add(show, character) {
+    const all = this.list(show).filter((c) => c.name.toLowerCase() !== character.name.toLowerCase());
+    all.push(character);
+    this.storage.setItem(this.key(show), JSON.stringify(all.slice(-40)));
+  }
+  mergeInto(guide) {
+    let added = 0;
+    for (const c of this.list(guide.show)) {
+      const seenBy = c.ep ? Number(c.ep.season) * 1000 + Number(c.ep.episode) : 0;
+      if (seenBy > Number(guide.ep.season) * 1000 + Number(guide.ep.episode)) continue;
+      if (findCharacter(guide.characters, c.name)) continue;
+      guide.characters.push(c);
+      added++;
+    }
+    return added;
+  }
 }
 
 // ---------------------------------------------------------------- name reminders

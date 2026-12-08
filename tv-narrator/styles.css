@@ -413,3 +413,4 @@ summary { cursor: pointer; min-height: 44px; display: flex; align-items: center;
 .key-status[data-tone="ok"] { color: #6fd38a; }
 .key-status[data-tone="warn"] { color: #f0c060; }
 .key-status[data-tone="bad"] { color: #ff8080; }
+.added-tag { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.05rem 0.35rem; border-radius: 0.4rem; background: #263a2c; color: #8fe0a4; vertical-align: middle; }
