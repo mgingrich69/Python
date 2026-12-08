@@ -72,6 +72,9 @@ h2 { font-size: 1.05rem; margin: 0 0 0.75rem; color: var(--muted); text-transfor
 .badges { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .badge {
   display: inline-flex;
+  justify-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
   align-items: center;
   gap: 0.45rem;
   min-height: 40px;
@@ -89,6 +92,8 @@ h2 { font-size: 1.05rem; margin: 0 0 0.75rem; color: var(--muted); text-transfor
   border-radius: 50%;
   background: currentColor;
 }
+#badge-status { min-width: 12.5em; }
+#badge-mode { min-width: 9em; }
 .badge.off { color: var(--muted); }
 .badge.listening { color: var(--ok); }
 .badge.waiting { color: var(--warn); }
@@ -181,7 +186,9 @@ h2 { font-size: 1.05rem; margin: 0 0 0.75rem; color: var(--muted); text-transfor
   font-size: 0.9rem;
   color: var(--muted);
 }
-.meter-readout strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.meter-readout strong { color: var(--text); font-variant-numeric: tabular-nums; display: inline-block; min-width: 2.6em; }
+#queue-view { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+#timecode { min-width: 7.5em; text-align: right; }
 
 .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; }
 .row.tight { gap: 0.5rem; align-items: center; }
@@ -376,3 +383,28 @@ input[type="number"] {
 .settings-card details { border-top: 1px solid var(--line); padding: 0.25rem 0; }
 .settings-card summary { font-weight: 700; color: var(--text); }
 #scrub { margin: 0.5rem 0; }
+
+@media (max-width: 700px) {
+  :root { font-size: 17px; }
+  .top {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    height: 64px;
+  }
+  .brand { flex: 0 1 auto; min-width: 0; }
+  .brand h1 { font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { display: none; }
+  .badges { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; }
+  #badge-status { min-width: 0; width: 100%; font-size: 0.85rem; min-height: 40px; padding: 0.25rem 0.6rem; }
+  #badge-mode { display: none; }
+  .btn.big { min-height: 48px; padding: 0.4rem 0.8rem; font-size: 0.95rem; white-space: nowrap; flex: 0 0 auto; }
+  .grid { padding: 0.75rem; gap: 0.75rem; }
+  .card { padding: 0.85rem; }
+  .ask-buttons .btn.ask { min-height: 80px; font-size: 1.15rem; }
+  #show-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.5rem; align-items: end; }
+  #show-form .grow { grid-column: 1 / -1; }
+  #show-form .field { margin: 0; }
+  .show-card .row.tight { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .show-card .row.tight .btn { padding: 0.4rem 0.5rem; font-size: 0.9rem; }
+}

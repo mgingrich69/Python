@@ -210,7 +210,7 @@ let lastRender = 0;
 function frameLoop() {
   const t = now();
   drawMeter();
-  if (t - lastRender > 100) {
+  if (t - lastRender > 250) {
     renderStatus();
     lastRender = t;
   }
@@ -824,6 +824,12 @@ function updateTransport(force = false) {
 
 // ---------------------------------------------------------------- status + meter
 
+let pendingStatus = { text: '', cls: '', since: 0 };
+const setText = (id, v) => {
+  const el = $(id);
+  if (el.textContent !== v) el.textContent = v;
+};
+
 function renderStatus() {
   const badge = $('badge-status');
   let text;
@@ -838,14 +844,22 @@ function renderStatus() {
     text = 'Mic off';
     cls = 'off';
   } else if (lastGate.active) {
-    text = director.queue.length ? 'Dialogue detected — waiting' : 'Dialogue detected';
+    text = director.queue.length ? 'Dialogue — waiting' : 'Dialogue detected';
     cls = 'waiting';
   } else {
     text = 'Listening';
     cls = 'listening';
   }
-  if (badge.textContent !== text) badge.textContent = text;
-  badge.className = 'badge ' + cls;
+  // Hold each state briefly so the badge does not flicker between syllables.
+  const t = now();
+  if (text !== pendingStatus.text) pendingStatus = { text, cls, since: t };
+  const holdMs = cls === 'narrating' || cls === 'off' || cls === 'calibrating' ? 0 : 600;
+  if (badge.textContent !== text && t - pendingStatus.since >= holdMs) {
+    badge.textContent = text;
+    badge.className = 'badge ' + cls;
+  }
+  const typing = document.activeElement && document.activeElement.matches('input[type=text], input[type=number], input[type=password], textarea');
+  if (typing) return;
 
   const modeBadge = $('badge-mode');
   let mt = 'Companion';
@@ -861,25 +875,30 @@ function renderStatus() {
   }
   if (!apiKey) mt += mt === 'Companion' ? ' · Demo' : '';
   if (modeBadge.textContent !== mt) modeBadge.textContent = mt;
-  modeBadge.className = 'badge ' + mc;
+  if (modeBadge.className !== 'badge ' + mc) modeBadge.className = 'badge ' + mc;
 
-  $('level-db').textContent = engine.running ? engine.levelDb.toFixed(0) : '—';
-  $('floor-db').textContent = settings.floorDb != null ? settings.floorDb.toFixed(0) : '—';
-  $('quiet-ms').textContent = engine.running ? (lastGate.active ? 'no' : `${(Math.min(lastGate.quietMs, 9999) / 1000).toFixed(1)} s`) : '—';
-  $('speechlike').textContent = engine.running ? (gate.speechLike ? 'yes' : 'no') : '—';
+  setText('level-db', engine.running ? engine.levelDb.toFixed(0) : '—');
+  setText('floor-db', settings.floorDb != null ? settings.floorDb.toFixed(0) : '—');
+  setText('quiet-ms', engine.running ? (lastGate.active ? 'no' : `${(Math.min(lastGate.quietMs, 9999) / 1000).toFixed(1)} s`) : '—');
+  setText('speechlike', engine.running ? (gate.speechLike ? 'yes' : 'no') : '—');
   const q = director.queue.items;
-  $('queue-view').textContent = q.length ? `${q.length}: “${q[0].text.slice(0, 60)}${q[0].text.length > 60 ? '…' : ''}”` : 'nothing';
-  $('engine-label').textContent = apiKey ? `Gemini (${settings.model})` : 'Demo (offline)';
+  setText('queue-view', q.length ? `${q.length}: “${q[0].text}”` : 'nothing');
+  setText('engine-label', apiKey ? `Gemini (${settings.model})` : 'Demo (offline)');
 }
 
 const wave = new Float32Array(2048);
+let meterVisible = true;
+if ('IntersectionObserver' in window) {
+  new IntersectionObserver((entries) => (meterVisible = entries[0].isIntersecting)).observe($('meter'));
+}
 const meterHistory = [];
 function drawMeter() {
   const canvas = $('meter');
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr)) {
+  if (!meterVisible || !w) return;
+  if (Math.abs(canvas.width - Math.round(w * dpr)) > 2) {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
   }
