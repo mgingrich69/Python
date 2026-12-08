@@ -94,3 +94,14 @@ test('detection output parses and tolerates unknowns', () => {
   assert.equal(parseDetection('nonsense').confidence, 'low');
   assert.match(detectPrompt({ show: 'Rise', season: 2, episode: 3 }), /finishing season 2 episode 3/);
 });
+
+import { cleanKey, isKeyError } from '../js/gemini.js';
+test('cleanKey strips paste junk', () => {
+  assert.equal(cleanKey('  "AQ.Ab12-cd_34"\n'), 'AQ.Ab12-cd_34');
+  assert.equal(cleanKey('••••••••AIzaXYZ'), 'AIzaXYZ');
+  assert.equal(cleanKey('key=​AIza 123'), 'AIza123');
+  const e = new Error('Gemini 401: API key not valid.'); e.status = 401;
+  assert.ok(isKeyError(e));
+  const q = new Error('Gemini 429: quota'); q.status = 429;
+  assert.ok(!isKeyError(q));
+});

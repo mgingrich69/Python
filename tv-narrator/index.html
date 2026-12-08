@@ -143,11 +143,12 @@
         <form id="key-form" class="row" autocomplete="off">
           <label class="field grow">
             <span>API key</span>
-            <input id="api-key" type="password" placeholder="Empty = offline demo" spellcheck="false" autocomplete="off">
+            <input id="api-key" type="password" placeholder="Paste your Gemini key" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
           </label>
           <button class="btn" type="submit">Save</button>
           <button id="btn-clear-key" class="btn" type="button">Clear</button>
         </form>
+        <p id="key-status" class="small key-status" role="status"></p>
         <label class="toggle small"><input id="opt-remember-key" type="checkbox" checked><span>Remember the key on this device</span></label>
         <p class="small">Engine: <strong id="engine-label">Demo (offline)</strong> · Last call: <span id="last-call">—</span></p>
         <details>

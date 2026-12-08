@@ -6,7 +6,7 @@ import { parseCueFile, withDialogueAnchors, formatTimestamp } from './cues.js';
 import { CuePlayer, PhraseSync } from './sync.js';
 import { Transcriber, speechRecognitionSupported } from './speech.js';
 import { LiveListener } from './live.js';
-import { DEFAULT_MODEL } from './gemini.js';
+import { DEFAULT_MODEL, cleanKey, checkKey, isKeyError } from './gemini.js';
 import { effectiveMode } from './mode.js';
 import {
   WatchLog,
@@ -78,6 +78,7 @@ const reminders = new NameReminders();
 
 let apiKey = localStorage.getItem(KEY_KEY) || sessionStorage.getItem(KEY_KEY) || '';
 let guide = null;
+let recapKeyFailed = false;
 let syncLost = false;
 let currentMode = null;
 let lastGate = { active: false, gapOpen: true, quietMs: 0 };
@@ -415,11 +416,17 @@ async function loadGuide(force) {
     return;
   }
   if (!g) {
+    recapKeyFailed = false;
     try {
       g = await fetchGuide({ apiKey, model: settings.model, show, ep });
       guideCache.set(show, ep, g);
       noteCall('recap');
     } catch (err) {
+      if (isKeyError(err)) {
+        recapKeyFailed = true;
+        $('recap-meta').textContent = `Google rejected the saved key (${keyTail(apiKey)}). Open Settings, paste a fresh key from aistudio.google.com/apikey, and the recap will load.`;
+        return;
+      }
       $('recap-meta').textContent =
         err.status === 429
           ? 'Google says this key is out of quota. Free keys have small per-minute and per-day limits: wait a minute and try again, or turn on billing for the key in AI Studio.'
@@ -578,7 +585,7 @@ async function detectShow() {
     out.textContent = `Looks like ${d.show}${ep}${title} (${d.confidence} confidence${d.reason ? `: ${d.reason.replace(/[.!]+$/, '')}` : ''}).${missing} Check it, then press Get recap.`;
     announce(out.textContent);
   } catch (err) {
-    out.textContent = `Detection failed: ${err.message}`;
+    out.textContent = isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : `Detection failed: ${err.message}`;
   } finally {
     btn.disabled = false;
   }
@@ -632,7 +639,7 @@ async function ask(kind) {
     recentAnswers.push(text);
     deliver(text, 'ASK');
   } catch (err) {
-    deliver(`Sorry, that didn't work. ${err.message}`, 'ASK');
+    deliver(isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : `Sorry, that didn't work. ${err.message}`, 'ASK');
   } finally {
     askBusy = false;
     btn.classList.remove('busy');
@@ -1059,20 +1066,54 @@ $('model').addEventListener('change', () => {
 });
 live.model = settings.model;
 
-$('api-key').value = apiKey ? '••••••••' : '';
+apiKey = cleanKey(apiKey);
 live.apiKey = apiKey;
+const keyTail = (k) => (k.length > 8 ? `…${k.slice(-4)}` : '');
+
+function showKeyState(text, tone) {
+  const el = $('key-status');
+  el.textContent = text;
+  el.dataset.tone = tone || '';
+}
+function refreshKeyField() {
+  $('api-key').value = '';
+  $('api-key').placeholder = apiKey ? `Saved ${keyTail(apiKey)} · paste to replace` : 'Paste your Gemini key';
+  if (!apiKey) showKeyState('No key saved. The app runs in demo mode.', '');
+}
+refreshKeyField();
+if (apiKey) showKeyState(`Saved key ${keyTail(apiKey)}.`, '');
+
+let keyCheck = null;
+async function verifyKey() {
+  if (!apiKey) return;
+  keyCheck?.abort();
+  keyCheck = new AbortController();
+  const k = apiKey;
+  showKeyState(`Checking key ${keyTail(k)} with Google…`, '');
+  try {
+    const r = await checkKey(k, keyCheck.signal);
+    if (k !== apiKey) return;
+    if (r.ok) showKeyState(`Key ${keyTail(k)} works.`, 'ok');
+    else if (r.status === 429) showKeyState(`Key ${keyTail(k)} is accepted but out of quota right now.`, 'warn');
+    else showKeyState(`Google rejected key ${keyTail(k)}: ${r.message} Paste a fresh key from aistudio.google.com/apikey.`, 'bad');
+  } catch (err) {
+    if (err.name !== 'AbortError') showKeyState(`Could not reach Google to check the key (${err.message}).`, 'warn');
+  }
+}
+
 function saveKeyFromField() {
-  const v = $('api-key').value.trim();
-  if (!v || v.startsWith('•')) return;
+  const v = cleanKey($('api-key').value);
+  if (!v) return;
   apiKey = v;
   storeKey();
   live.apiKey = v;
-  $('api-key').value = '••••••••';
+  refreshKeyField();
   banner(null);
   announce('Gemini key saved.');
   updateNowWatching();
   $('btn-refresh-guide').disabled = !guide || !!guide.demo;
-  if ($('show').value.trim() && !guide) loadGuide(false);
+  verifyKey();
+  if ($('show').value.trim() && (!guide || recapKeyFailed)) loadGuide(false);
 }
 $('key-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1084,7 +1125,7 @@ $('btn-clear-key').addEventListener('click', () => {
   sessionStorage.removeItem(KEY_KEY);
   localStorage.removeItem(KEY_KEY);
   live.apiKey = '';
-  $('api-key').value = '';
+  refreshKeyField();
   announce('Key cleared. Demo mode.');
   updateNowWatching();
 });

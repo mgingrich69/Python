@@ -65,3 +65,29 @@ export async function geminiGenerate({
   const searchWidget = cand?.groundingMetadata?.searchEntryPoint?.renderedContent || '';
   return { text, sources, searchWidget };
 }
+
+// Keys pasted on phones often pick up spaces, line breaks, quotes, invisible
+// characters or a "key=" prefix. Strip all of that.
+export function cleanKey(raw) {
+  return String(raw || '')
+    .replace(/[​-‍﻿ \s•"'`“”‘’]/g, '')
+    .replace(/^(?:x-goog-api-key:|key=|GEMINI_API_KEY=|api_key=)/i, '');
+}
+
+export function isKeyError(err) {
+  return !!err && (err.status === 401 || (err.status === 400 && /api key/i.test(err.message)) || (err.status === 403 && /api key|permission|unregistered/i.test(err.message)));
+}
+
+// A cheap call that only checks whether Google accepts the key.
+export async function checkKey(apiKey, signal) {
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
+    headers: { 'x-goog-api-key': apiKey },
+    signal,
+  });
+  if (res.ok) return { ok: true };
+  let msg = '';
+  try {
+    msg = (await res.json()).error.message;
+  } catch {}
+  return { ok: false, status: res.status, message: msg || `HTTP ${res.status}` };
+}
