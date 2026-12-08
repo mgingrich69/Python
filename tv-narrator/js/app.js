@@ -395,7 +395,10 @@ async function loadGuide(force) {
       guideCache.set(show, ep, g);
       noteCall('recap');
     } catch (err) {
-      $('recap-meta').textContent = `Could not get a recap: ${err.message}`;
+      $('recap-meta').textContent =
+        err.status === 429
+          ? 'Google says this key is out of quota. Free keys have small per-minute and per-day limits: wait a minute and try again, or turn on billing for the key in AI Studio.'
+          : `Could not get a recap: ${err.message}`;
       return;
     }
   }
@@ -431,7 +434,8 @@ function renderGuide(g) {
     recapEl.append(p);
   }
   const before = Number(g.ep.episode) === 1 ? (Number(g.ep.season) === 1 ? 'the premise' : `season ${g.ep.season - 1}`) : `${episodeLabel({ season: g.ep.season, episode: g.ep.episode - 1 })}`;
-  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${g.demo ? ' Offline demo.' : ''}`;
+  const basis = g.demo ? ' Offline demo.' : g.searched === false ? " Written from Gemini's own knowledge without web search (your key's free tier doesn't include it), so recent seasons may be thin or off." : '';
+  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${basis}`;
   for (const c of g.characters) {
     const li = document.createElement('li');
     const b = document.createElement('button');

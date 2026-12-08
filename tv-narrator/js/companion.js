@@ -121,20 +121,31 @@ export class GuideCache {
   }
 }
 
+// Free-tier keys usually cannot use Google Search grounding on current
+// models and get a 429 or 400 for it. In that case the call is retried from
+// the model's own knowledge, and the result is marked so the app can say so.
+async function generateWithSearchFallback(args) {
+  try {
+    return { ...(await geminiGenerate({ ...args, search: true })), searched: true };
+  } catch (err) {
+    if (err.status !== 429 && err.status !== 400 && err.status !== 403) throw err;
+    return { ...(await geminiGenerate({ ...args, search: false })), searched: false };
+  }
+}
+
 export async function fetchGuide({ apiKey, model, show, ep, signal }) {
-  const { text, sources, searchWidget } = await geminiGenerate({
+  const { text, sources, searchWidget, searched } = await generateWithSearchFallback({
     apiKey,
     model,
     system: GUIDE_SYSTEM,
     parts: [{ text: guidePrompt(show, ep) }],
-    search: true,
     temperature: 0.2,
     maxOutputTokens: 1500,
     signal,
   });
   const guide = parseGuide(text);
   if (!guide.recap && !guide.characters.length) throw new Error('The model returned no recap. Check the show name.');
-  return { ...guide, sources, searchWidget, show, ep, createdAt: Date.now() };
+  return { ...guide, sources, searchWidget, searched, show, ep, createdAt: Date.now() };
 }
 
 // ---------------------------------------------------------------- ask buttons
@@ -264,12 +275,6 @@ export function parseDetection(text) {
 
 export async function detectFromAudio({ apiKey, model, samples, hint, signal }) {
   const parts = [audioPart(samples), { text: detectPrompt(hint) }];
-  let res;
-  try {
-    res = await geminiGenerate({ apiKey, model, parts, search: true, temperature: 0.1, maxOutputTokens: 600, signal });
-  } catch (err) {
-    if (err.status !== 400) throw err;
-    res = await geminiGenerate({ apiKey, model, parts, temperature: 0.1, maxOutputTokens: 600, signal });
-  }
-  return parseDetection(res.text);
+  const res = await generateWithSearchFallback({ apiKey, model, parts, temperature: 0.1, maxOutputTokens: 600, signal });
+  return { ...parseDetection(res.text), searched: res.searched };
 }
