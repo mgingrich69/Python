@@ -154,6 +154,13 @@ export class LiveListener extends EventTarget {
     this.errors = 0;
     this.abort = null;
     this.busy = () => false;
+    this.maxPerMinute = 12;
+    this.sentTimes = [];
+  }
+
+  budgetLeft(now) {
+    this.sentTimes = this.sentTimes.filter((t) => now - t < 60000);
+    return this.maxPerMinute - this.sentTimes.length;
   }
 
   get demo() {
@@ -188,6 +195,7 @@ export class LiveListener extends EventTarget {
     if (now - this.lastSentAt < this.hopMs) return;
     if (this.engine.bufferedSeconds() < Math.min(this.windowSec, 2)) return;
     if (this.busy()) return;
+    if (!this.demo && this.budgetLeft(now) <= 0) return;
     this.lastSentAt = now;
     const samples = this.engine.getLatest(this.windowSec);
     const features = analyzeChunk(samples);
@@ -195,6 +203,7 @@ export class LiveListener extends EventTarget {
       this.emit('skip', { reason: 'quiet' });
       return;
     }
+    if (!this.demo) this.sentTimes.push(now);
     this.run(samples, features, now);
   }
 

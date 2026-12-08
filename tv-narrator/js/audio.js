@@ -4,37 +4,6 @@
 
 export const BUFFER_RATE = 16000;
 const MAX_BUFFER_SEC = 8;
-const FRAME_MS = 20;
-
-const WORKLET_SRC = `
-class CaptureProcessor extends AudioWorkletProcessor {
-  constructor(options) {
-    super();
-    this.frameSize = Math.round(sampleRate * ${FRAME_MS} / 1000);
-    this.buf = new Float32Array(this.frameSize);
-    this.fill = 0;
-  }
-  process(inputs) {
-    const input = inputs[0];
-    if (!input || !input[0]) return true;
-    const ch = input[0];
-    for (let i = 0; i < ch.length; i++) {
-      this.buf[this.fill++] = ch[i];
-      if (this.fill === this.frameSize) {
-        let sum = 0;
-        for (let j = 0; j < this.frameSize; j++) sum += this.buf[j] * this.buf[j];
-        const out = this.buf;
-        this.port.postMessage({ rms: Math.sqrt(sum / this.frameSize), samples: out }, [out.buffer]);
-        this.buf = new Float32Array(this.frameSize);
-        this.fill = 0;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor('capture-processor', CaptureProcessor);
-`;
-
 export function rmsToDb(rms) {
   return rms > 1e-7 ? 20 * Math.log10(rms) : -140;
 }
@@ -111,6 +80,7 @@ export class AudioEngine extends EventTarget {
     this.levelDb = -140;
     this.running = false;
     this.trackSettings = null;
+    this.masked = false;
   }
 
   async start(deviceId) {
@@ -128,9 +98,7 @@ export class AudioEngine extends EventTarget {
     track.addEventListener('ended', () => this.stop('Microphone disconnected'));
 
     this.ctx = new AudioContext();
-    const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
-    await this.ctx.audioWorklet.addModule(url);
-    URL.revokeObjectURL(url);
+    await this.ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url));
 
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.analyser = this.ctx.createAnalyser();
@@ -151,10 +119,17 @@ export class AudioEngine extends EventTarget {
     this.resampler = new Resampler(this.ctx.sampleRate, BUFFER_RATE);
     this.ring.clear();
     this.node.port.onmessage = (e) => {
-      const { rms, samples } = e.data;
+      const { rms, bandRms, samples } = e.data;
       this.levelDb = rmsToDb(rms);
-      this.ring.push(this.resampler.process(samples));
-      this.dispatchEvent(new CustomEvent('frame', { detail: { db: this.levelDb, t: performance.now() } }));
+      const bandDb = rmsToDb(bandRms);
+      const down = this.resampler.process(samples);
+      // While our own narration plays, blank the clip so it is never sent
+      // to the model or heard as TV audio.
+      if (this.masked) down.fill(0);
+      this.ring.push(down);
+      this.dispatchEvent(
+        new CustomEvent('frame', { detail: { db: this.levelDb, bandDb, t: performance.now() } })
+      );
     };
     if (this.ctx.state === 'suspended') await this.ctx.resume();
     this.running = true;

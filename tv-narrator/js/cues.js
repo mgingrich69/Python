@@ -53,7 +53,7 @@ function classifyCue(rawText) {
   return { kind, speaker, text };
 }
 
-export function parseCueFile(source) {
+export function parseCueFile(source, { allDialogue = false } = {}) {
   const text = source.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   const blocks = text.split(/\n{2,}/);
   const cues = [];
@@ -78,15 +78,30 @@ export function parseCueFile(source) {
     if (!body.trim()) continue;
     const { kind, speaker, text: clean } = classifyCue(body);
     if (!clean) continue;
-    cues.push({ id, start, end: Math.max(end, start), kind, speaker, text: clean });
+    cues.push({ id, start, end: Math.max(end, start), kind: allDialogue ? 'dialogue' : kind, speaker, text: clean });
   }
-  cues.sort((a, b) => a.start - b.start);
+  return finalize(title, cues);
+}
+
+function finalize(title, cues) {
+  cues.sort((a, b) => a.start - b.start || (a.kind === 'dialogue' ? -1 : 1));
   cues.forEach((c, i) => {
     c.index = i;
     if (c.kind === 'dialogue') c.tokens = tokenize(c.text);
   });
   const duration = cues.length ? Math.max(...cues.map((c) => c.end)) : 0;
-  return { title, cues, duration };
+  const counts = {
+    description: cues.filter((c) => c.kind === 'description').length,
+    dialogue: cues.filter((c) => c.kind === 'dialogue').length,
+  };
+  return { title, cues, duration, counts };
+}
+
+// Adds an ordinary subtitle file's lines as dialogue anchors for phrase sync.
+export function withDialogueAnchors(script, subtitleSource) {
+  const subs = parseCueFile(subtitleSource, { allDialogue: true });
+  const cues = [...script.cues.map((c) => ({ ...c })), ...subs.cues.map((c) => ({ ...c }))];
+  return finalize(script.title, cues);
 }
 
 const STOP = new Set(
