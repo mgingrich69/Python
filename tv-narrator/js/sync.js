@@ -108,85 +108,21 @@ export class CuePlayer extends EventTarget {
   }
 }
 
-export function speechRecognitionSupported() {
-  return typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
-}
-
+// Acoustic Phrase Sync: consumes transcripts from the shared Transcriber
+// and relocks the cue player when a known dialogue line is heard.
 export class PhraseSync extends EventTarget {
   constructor(player) {
     super();
     this.player = player;
     this.enabled = false;
-    this.rec = null;
-    this.finals = [];
     this.minScore = 0.6;
     this.lagSec = 0.6;
     this.misses = 0;
     this.lastJumpAt = 0;
-    this.lang = 'en-US';
   }
 
-  start() {
-    if (this.enabled) return true;
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return false;
-    this.enabled = true;
-    this.misses = 0;
-    this.spawn(SR);
-    return true;
-  }
-
-  spawn(SR) {
-    const rec = new SR();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = this.lang;
-    rec.maxAlternatives = 1;
-    rec.onresult = (e) => this.onResult(e);
-    rec.onerror = (e) => {
-      this.emit('status', { error: e.error });
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') this.stop();
-    };
-    rec.onend = () => {
-      if (this.enabled) setTimeout(() => this.enabled && this.spawn(SR), 250);
-    };
-    this.rec = rec;
-    try {
-      rec.start();
-      this.emit('status', { listening: true });
-    } catch (err) {
-      this.emit('status', { error: String(err) });
-    }
-  }
-
-  stop() {
-    this.enabled = false;
-    if (this.rec) {
-      this.rec.onend = null;
-      try {
-        this.rec.abort();
-      } catch {}
-    }
-    this.rec = null;
-    this.emit('status', { listening: false });
-  }
-
-  onResult(e) {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      const txt = r[0].transcript.trim();
-      if (!txt) continue;
-      if (r.isFinal) {
-        this.finals.push(txt);
-        if (this.finals.length > 3) this.finals.shift();
-        this.evaluate(txt, true);
-      } else {
-        interim = txt;
-      }
-    }
-    if (interim) this.evaluate(interim, false);
-    this.emit('heard', { text: interim || this.finals[this.finals.length - 1] || '' });
+  onTranscript(text, isFinal) {
+    if (this.enabled && text) this.evaluate(text, isFinal);
   }
 
   evaluate(text, isFinal) {

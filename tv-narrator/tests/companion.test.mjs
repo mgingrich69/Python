@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseGuide, guidePrompt, WatchLog, GuideCache, NameReminders, reminderText, timeSince, guideContext } from '../js/companion.js';
+
+class MemStorage {
+  constructor() { this.m = new Map(); }
+  getItem(k) { return this.m.has(k) ? this.m.get(k) : null; }
+  setItem(k, v) { this.m.set(k, String(v)); }
+}
+
+const SAMPLE = `**RECAP:**
+Maggie runs the harbor station. Her nephew Danny vanished near the reef.
+
+**CHARACTERS:**
+1. Maggie Hale | Harbor master, raised Tom and Danny after their parents drowned | On the dock, waiting for Danny
+- Tom Hale | Maggie's older nephew, a fisherman | Firing a flare at the reef
+Danny Hale | Tom's younger brother, missing at the reef since episode 2 | Calling the harbor by radio
+Not a character line`;
+
+test('guide output parses recap and characters', () => {
+  const g = parseGuide(SAMPLE);
+  assert.match(g.recap, /^Maggie runs the harbor station/);
+  assert.equal(g.characters.length, 3);
+  assert.deepEqual(g.characters[0], {
+    name: 'Maggie Hale',
+    who: 'Harbor master, raised Tom and Danny after their parents drowned',
+    last: 'On the dock, waiting for Danny',
+  });
+});
+
+test('guide prompt fences spoilers to before the chosen episode', () => {
+  const p = guidePrompt('Harbor Lights', { season: 2, episode: 4 });
+  assert.match(p, /up to the end of season 2 episode 3/);
+  assert.match(p, /Never reveal anything/);
+  const p2 = guidePrompt('Harbor Lights', { season: 3, episode: 1 });
+  assert.match(p2, /up to the end of season 2\b/);
+  const p3 = guidePrompt('Harbor Lights', { season: 1, episode: 1 });
+  assert.match(p3, /premise/);
+});
+
+test('watch log remembers the latest episode per show', () => {
+  const log = new WatchLog(new MemStorage());
+  log.set('Harbor Lights', 1, 3, 1000);
+  log.set('Other Show', 2, 1, 2000);
+  log.set('harbor lights ', 1, 4, 3000);
+  assert.deepEqual(log.get('HARBOR LIGHTS'), { show: 'harbor lights', season: 1, episode: 4, updatedAt: 3000 });
+  assert.equal(log.recent()[0].episode, 4);
+});
+
+test('guide cache is keyed by show and episode', () => {
+  const c = new GuideCache(new MemStorage());
+  c.set('Harbor Lights', { season: 1, episode: 2 }, { recap: 'x' });
+  assert.equal(c.get('harbor lights', { season: 1, episode: 2 }).recap, 'x');
+  assert.equal(c.get('harbor lights', { season: 1, episode: 3 }), null);
+});
+
+test('name reminders fire once per character with cooldowns', () => {
+  const g = parseGuide(SAMPLE);
+  const r = new NameReminders({ cooldownMs: 60000, minGapMs: 10000 });
+  r.setCharacters(g.characters);
+  assert.equal(r.check('pass me the salt', 0), null);
+  const first = r.check("where is danny he should be back", 1000);
+  assert.equal(first.character.name, 'Danny Hale');
+  assert.equal(r.check('tom get the flare', 5000), null, 'global gap');
+  assert.equal(r.check('tom get the flare', 12000).character.name, 'Tom Hale');
+  assert.equal(r.check('danny answer me', 30000), null, 'per-character cooldown');
+  assert.equal(r.check('danny answer me', 70000).character.name, 'Danny Hale');
+});
+
+test('surname shared by a family matches the first listed character', () => {
+  const r = new NameReminders({ minGapMs: 0 });
+  r.setCharacters(parseGuide(SAMPLE).characters);
+  assert.equal(r.check('the hale family', 0).character.name, 'Maggie Hale');
+});
+
+test('reminder text is short', () => {
+  const t = reminderText({ name: 'Danny', who: 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen.' });
+  assert.equal(t.split(' ').length, 15);
+  assert.match(t, /^Danny: one/);
+});
+
+test('helpers', () => {
+  const day = 86400000;
+  assert.equal(timeSince(0, 3 * day), '3 days ago');
+  assert.equal(timeSince(0, 90 * day), '3 months ago');
+  assert.match(guideContext(parseGuide(SAMPLE)), /Danny Hale: Tom's younger brother/);
+});

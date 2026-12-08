@@ -1,0 +1,223 @@
+// Series memory companion: spoiler-safe recaps and character guides, one-tap
+// "Who's that?" / "What just happened?" answers, automatic name reminders,
+// and a per-show watch log.
+
+import { geminiGenerate, audioPart } from './gemini.js';
+import { normalizeWords } from './cues.js';
+
+export function episodeLabel({ season, episode }) {
+  return `S${season}E${episode}`;
+}
+
+function spoilerLine(ep) {
+  return `The viewer is about to watch, or is watching, season ${ep.season} episode ${ep.episode}. ` +
+    `Never reveal anything that happens in that episode beyond what is in the audio provided, or anything after it. ` +
+    `If you are not sure whether a fact comes later, leave it out.`;
+}
+
+// ---------------------------------------------------------------- watch log
+
+export class WatchLog {
+  constructor(storage = globalThis.localStorage, key = 'tvn.watchlog') {
+    this.storage = storage;
+    this.key = key;
+  }
+
+  all() {
+    try {
+      return JSON.parse(this.storage.getItem(this.key)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  get(show) {
+    return this.all()[show.trim().toLowerCase()] || null;
+  }
+
+  set(show, season, episode, now = Date.now()) {
+    const data = this.all();
+    data[show.trim().toLowerCase()] = { show: show.trim(), season, episode, updatedAt: now };
+    this.storage.setItem(this.key, JSON.stringify(data));
+  }
+
+  recent(limit = 5) {
+    return Object.values(this.all())
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit);
+  }
+}
+
+export function timeSince(ms, now = Date.now()) {
+  const days = Math.floor((now - ms) / 86400000);
+  if (days < 1) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+  return `${Math.round(days / 30)} months ago`;
+}
+
+// ---------------------------------------------------------------- recap + guide
+
+export const GUIDE_SYSTEM = `You are a careful TV series companion for a viewer who has forgotten earlier episodes. You use Google Search to get facts right. You never spoil: you only describe events that happen BEFORE the episode the viewer is about to watch. Write plainly, as if speaking aloud.`;
+
+export function guidePrompt(show, ep) {
+  const first = Number(ep.episode) === 1 && Number(ep.season) === 1;
+  const before = Number(ep.episode) === 1
+    ? `the end of season ${ep.season - 1}`
+    : `the end of season ${ep.season} episode ${ep.episode - 1}`;
+  return `Show: ${show}
+${spoilerLine(ep)}
+
+Reply in exactly this format and nothing else:
+
+RECAP:
+${first
+    ? 'Two or three sentences on the premise as of the opening, with no plot from the episode itself.'
+    : `A recap of the story up to ${before}, 120 to 180 words, focused on the threads most likely to matter next. Name characters as you introduce them.`}
+
+CHARACTERS:
+Up to 12 lines, most important first, each formatted as:
+Name | who they are and how they relate to others, max 15 words | where we last saw them, max 12 words
+Only include what is known before season ${ep.season} episode ${ep.episode}.`;
+}
+
+export function parseGuide(text) {
+  const out = { recap: '', characters: [] };
+  if (!text) return out;
+  const clean = text.replace(/\*\*/g, '').replace(/\r/g, '');
+  const ci = clean.search(/^\s*CHARACTERS\s*:/im);
+  const recapPart = ci >= 0 ? clean.slice(0, ci) : clean;
+  out.recap = recapPart.replace(/^\s*RECAP\s*:\s*/im, '').trim();
+  if (ci >= 0) {
+    const lines = clean.slice(ci).split('\n').slice(1);
+    for (const raw of lines) {
+      const line = raw.replace(/^\s*[-*\d.)]+\s*/, '').trim();
+      if (!line.includes('|')) continue;
+      const [name, who, last] = line.split('|').map((s) => s.trim());
+      if (name && who && name.length < 60) out.characters.push({ name, who, last: last || '' });
+    }
+  }
+  return out;
+}
+
+export class GuideCache {
+  constructor(storage = globalThis.localStorage, prefix = 'tvn.guide.') {
+    this.storage = storage;
+    this.prefix = prefix;
+  }
+  key(show, ep) {
+    return this.prefix + show.trim().toLowerCase() + '|' + episodeLabel(ep);
+  }
+  get(show, ep) {
+    try {
+      return JSON.parse(this.storage.getItem(this.key(show, ep)));
+    } catch {
+      return null;
+    }
+  }
+  set(show, ep, guide) {
+    this.storage.setItem(this.key(show, ep), JSON.stringify(guide));
+  }
+}
+
+export async function fetchGuide({ apiKey, model, show, ep, signal }) {
+  const { text, sources } = await geminiGenerate({
+    apiKey,
+    model,
+    system: GUIDE_SYSTEM,
+    parts: [{ text: guidePrompt(show, ep) }],
+    search: true,
+    temperature: 0.2,
+    maxOutputTokens: 1500,
+    signal,
+  });
+  const guide = parseGuide(text);
+  if (!guide.recap && !guide.characters.length) throw new Error('The model returned no recap. Check the show name.');
+  return { ...guide, sources, show, ep, createdAt: Date.now() };
+}
+
+// ---------------------------------------------------------------- ask buttons
+
+export const ASK_KINDS = {
+  who: {
+    label: "Who's that?",
+    seconds: 20,
+    task: 'Who is speaking or being talked about in this clip? Identify them from names and voices you hear, using the character guide. Say who they are and why they matter, in at most 2 short sentences (max 35 words).',
+  },
+  what: {
+    label: 'What just happened?',
+    seconds: 60,
+    task: 'Briefly explain what just happened in this clip and how it connects to earlier events in the guide, in at most 3 short sentences (max 50 words).',
+  },
+};
+
+export function guideContext(guide) {
+  if (!guide) return 'No character guide is available.';
+  const chars = guide.characters.map((c) => `- ${c.name}: ${c.who}${c.last ? ` (last seen: ${c.last})` : ''}`).join('\n');
+  return `Story so far:\n${guide.recap || '(none)'}\n\nCharacter guide:\n${chars || '(none)'}`;
+}
+
+export async function askAboutClip({ apiKey, model, kind, samples, show, ep, guide, recent = [], signal }) {
+  const k = ASK_KINDS[kind];
+  const system = `You are a spoiler-careful TV companion. The viewer is watching ${show || 'a TV show'}${ep ? ` (${episodeLabel(ep)})` : ''} and forgot details from earlier episodes. You hear a microphone recording of the TV in a living room. Answer in plain spoken English, no lists, no markdown. If the clip does not let you answer, say so in one short sentence.${ep ? ' ' + spoilerLine(ep) : ''}`;
+  const prior = recent.length ? `\n\nAlready told the viewer recently:\n${recent.map((r) => '- ' + r).join('\n')}` : '';
+  const { text } = await geminiGenerate({
+    apiKey,
+    model,
+    system,
+    parts: [audioPart(samples), { text: `${guideContext(guide)}${prior}\n\n${k.task}` }],
+    temperature: 0.3,
+    maxOutputTokens: 400,
+    signal,
+  });
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+// ---------------------------------------------------------------- name reminders
+
+const COMMON = new Set(
+  'the and you are man mom dad sir boss doc kid baby honey dear god yes no hey okay well look come stop wait please sorry thanks guys girl boy king queen lord lady mister miss mrs mr dr'.split(' ')
+);
+
+export function reminderText(c, maxWords = 14) {
+  const words = c.who.replace(/\.$/, '').split(/\s+/);
+  const who = words.length > maxWords ? words.slice(0, maxWords).join(' ') : words.join(' ');
+  return `${c.name}: ${who}.`;
+}
+
+export class NameReminders {
+  constructor({ cooldownMs = 20 * 60000, minGapMs = 45000 } = {}) {
+    this.cooldownMs = cooldownMs;
+    this.minGapMs = minGapMs;
+    this.setCharacters([]);
+    this.lastAny = -Infinity;
+    this.lastBy = new Map();
+  }
+
+  setCharacters(characters) {
+    this.characters = characters;
+    this.keys = characters.map((c) => {
+      const tokens = normalizeWords(c.name).filter((w) => w.length >= 3 && !COMMON.has(w));
+      return { c, tokens: new Set(tokens) };
+    });
+    this.lastBy = new Map();
+  }
+
+  // Returns a reminder to queue, or null.
+  check(transcript, now) {
+    if (!this.keys.length || now - this.lastAny < this.minGapMs) return null;
+    const heard = new Set(normalizeWords(transcript));
+    for (const { c, tokens } of this.keys) {
+      let hit = false;
+      for (const t of tokens) if (heard.has(t)) hit = true;
+      if (!hit) continue;
+      const last = this.lastBy.get(c.name) ?? -Infinity;
+      if (now - last < this.cooldownMs) continue;
+      this.lastBy.set(c.name, now);
+      this.lastAny = now;
+      return { character: c, text: reminderText(c) };
+    }
+    return null;
+  }
+}

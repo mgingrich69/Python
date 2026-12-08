@@ -2,11 +2,11 @@
 // Gemini with an audio-description system prompt, or runs a local simulated
 // narrator ("demo mode") when no API key is set.
 
-import { encodeWav, bytesToBase64, analyzeChunk } from './audio.js';
+import { analyzeChunk } from './audio.js';
+import { geminiGenerate, audioPart, DEFAULT_MODEL } from './gemini.js';
 import { textSimilarity } from './cues.js';
 
-export const DEFAULT_MODEL = 'gemini-3.8-flash';
-const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+export { DEFAULT_MODEL };
 
 export const SYSTEM_PROMPT = `You are a professional audio describer for blind and low-vision television viewers.
 You receive a short clip of television audio captured by a microphone in a living room. It may contain dialogue, music, sound effects, room noise and reverb.
@@ -35,59 +35,6 @@ export function cleanNarration(raw) {
 
 export function isRepeat(text, recent, threshold = 0.7) {
   return recent.some((r) => textSimilarity(text, r) >= threshold);
-}
-
-export class GeminiClient {
-  constructor({ apiKey, model = DEFAULT_MODEL } = {}) {
-    this.apiKey = apiKey;
-    this.model = model;
-    this.useThinkingConfig = true;
-  }
-
-  async describe(samples, context, signal) {
-    const wav = encodeWav(samples);
-    const ctxText = context.length
-      ? 'Previous narrations, oldest first:\n' + context.map((c, i) => `${i + 1}. ${c}`).join('\n')
-      : 'There are no previous narrations yet.';
-    const body = {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inlineData: { mimeType: 'audio/wav', data: bytesToBase64(wav) } },
-            { text: `${ctxText}\n\nDescribe what is happening on screen now, or reply SILENT.` },
-          ],
-        },
-      ],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 256 },
-    };
-    if (this.useThinkingConfig) body.generationConfig.thinkingConfig = { thinkingLevel: 'low' };
-
-    const res = await fetch(API_BASE + encodeURIComponent(this.model) + ':generateContent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
-      body: JSON.stringify(body),
-      signal,
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      if (res.status === 400 && this.useThinkingConfig && /thinking/i.test(errText)) {
-        this.useThinkingConfig = false;
-        return this.describe(samples, context, signal);
-      }
-      let msg = errText;
-      try {
-        msg = JSON.parse(errText).error.message;
-      } catch {}
-      const err = new Error(`Gemini ${res.status}: ${msg}`);
-      err.status = res.status;
-      throw err;
-    }
-    const json = await res.json();
-    const parts = json?.candidates?.[0]?.content?.parts || [];
-    return parts.filter((p) => p.text && !p.thought).map((p) => p.text).join(' ').trim();
-  }
 }
 
 // Offline narrator used when no API key is entered. It reads simple acoustic
@@ -156,6 +103,7 @@ export class LiveListener extends EventTarget {
     this.busy = () => false;
     this.maxPerMinute = 12;
     this.sentTimes = [];
+    this.extraContext = '';
   }
 
   budgetLeft(now) {
@@ -218,8 +166,18 @@ export class LiveListener extends EventTarget {
         raw = demoNarrate(features, ctx) || 'SILENT';
       } else {
         this.abort = new AbortController();
-        const client = new GeminiClient({ apiKey: this.apiKey, model: this.model });
-        raw = await client.describe(samples, ctx, this.abort.signal);
+        const ctxText = ctx.length
+          ? 'Previous narrations, oldest first:\n' + ctx.map((c, i) => `${i + 1}. ${c}`).join('\n')
+          : 'There are no previous narrations yet.';
+        const extra = this.extraContext ? `\n\n${this.extraContext}` : '';
+        ({ text: raw } = await geminiGenerate({
+          apiKey: this.apiKey,
+          model: this.model,
+          system: SYSTEM_PROMPT,
+          parts: [audioPart(samples), { text: `${ctxText}${extra}\n\nDescribe what is happening on screen now, or reply SILENT.` }],
+          maxOutputTokens: 256,
+          signal: this.abort.signal,
+        }));
       }
       if (!this.running) return;
       this.errors = 0;
