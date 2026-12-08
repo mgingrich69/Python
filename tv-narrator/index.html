@@ -80,11 +80,7 @@
         <ul id="recent-chars" class="characters recent-chars"></ul>
       </div>
 
-      <div class="card quick">
-        <label class="toggle"><input id="opt-speak" type="checkbox" checked><span>Speak answers aloud</span></label>
-        <label class="toggle"><input id="opt-reminders" type="checkbox"><span>Name reminders</span></label>
-        <button id="btn-next-ep" class="btn wide" type="button">Finished this episode</button>
-      </div>
+      <button id="btn-next-ep" class="btn wide next-ep" type="button">Finished this episode</button>
     </section>
 
     <section class="view" data-view="story" aria-labelledby="story-h" hidden>
@@ -149,6 +145,13 @@
 
     <section class="view settings" data-view="settings" aria-labelledby="settings-h" hidden>
       <h2 id="settings-h" class="sr-only">Settings</h2>
+
+      <div class="card quick">
+        <h3>While watching</h3>
+        <label class="toggle"><input id="opt-speak" type="checkbox" checked><span>Speak answers aloud</span></label>
+        <label class="toggle"><input id="opt-reminders" type="checkbox"><span>Name reminders</span></label>
+        <p class="small muted">Name reminders say a one-line bio when a character's name comes up, at most once every 20 minutes per character.</p>
+      </div>
 
       <div class="card">
         <h3>Gemini</h3>

@@ -424,3 +424,4 @@ summary { cursor: pointer; min-height: 44px; display: flex; align-items: center;
 .recent-chars .name { grid-column: 1; }
 .recent-chars .when { grid-column: 2; grid-row: 1; align-self: center; }
 .recent-chars .who { grid-column: 1 / -1; }
+.next-ep { margin-top: 0.75rem; }
