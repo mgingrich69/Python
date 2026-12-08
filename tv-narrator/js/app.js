@@ -473,7 +473,11 @@ function renderGuide(g) {
   const before = Number(g.ep.episode) === 1 ? (Number(g.ep.season) === 1 ? 'the premise' : `season ${g.ep.season - 1}`) : `${episodeLabel({ season: g.ep.season, episode: g.ep.episode - 1 })}`;
   const basis = g.demo ? ' Offline demo.' : g.searched === false ? " Written from Gemini's own knowledge without web search (your key's free tier doesn't include it), so recent seasons may be thin or off." : '';
   const lighter = g.fellBack ? ` Made with the lighter ${g.model} model because the main one was busy; tap Refresh recap later for a fuller one.` : '';
-  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${basis}${lighter}`;
+  const partial = /^\s*(?:I only know|my knowledge)/i.test(g.recap || '');
+  const reach = partial
+    ? `${g.show}: Gemini doesn't know everything up to ${episodeLabel(g.ep)}, so this covers what it does know.`
+    : `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.`;
+  $('recap-meta').textContent = `${reach}${basis}${lighter}`;
   for (const c of g.characters) {
     const li = document.createElement('li');
     const b = document.createElement('button');

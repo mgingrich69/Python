@@ -63,7 +63,8 @@ export async function geminiGenerate({
     .filter(Boolean)
     .map((w) => ({ title: w.title, uri: w.uri }));
   const searchWidget = cand?.groundingMetadata?.searchEntryPoint?.renderedContent || '';
-  return { text, sources, searchWidget };
+  const finishReason = cand?.finishReason || json?.promptFeedback?.blockReason || (cand ? '' : 'NO_CANDIDATE');
+  return { text, sources, searchWidget, finishReason };
 }
 
 // Keys pasted on phones often pick up spaces, line breaks, quotes, invisible

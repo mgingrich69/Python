@@ -79,25 +79,48 @@ ${first
 CHARACTERS:
 Up to 12 lines, most important first, each formatted as:
 Name | who they are and how they relate to others, max 15 words | where we last saw them, max 12 words
-Only include what is known before season ${ep.season} episode ${ep.episode}.`;
+Only include what is known before season ${ep.season} episode ${ep.episode}.
+
+If your knowledge stops before that point, still answer in the format above with everything you do know, and make the first sentence of the recap say how far it goes, for example "I only know the story through the end of season 2."`;
+}
+
+const HEAD = String.raw`^[ \t]*(?:#{1,4}[ \t]*)?(?:\*\*|__)?[ \t]*`;
+const RECAP_HEAD = new RegExp(HEAD + String.raw`(?:recap|story so far|previously(?: on[^\n:]*)?|summary)[ \t]*(?:\*\*|__)?[ \t]*:?[ \t]*(?:\*\*|__)?[ \t]*`, 'im');
+const CHAR_HEAD = new RegExp(HEAD + String.raw`(?:characters?|character guide|who's who|cast)[ \t]*(?:\*\*|__)?[ \t]*:?[ \t]*(?:\*\*|__)?[ \t]*$`, 'im');
+
+function parseCharacterLine(raw) {
+  let line = raw.replace(/\*\*|__/g, '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
+  if (/^\|?\s*:?-{3,}/.test(line)) return null;
+  if (line.includes('|')) {
+    const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const [name, who, last] = cells;
+    if (/^name$/i.test(name || '')) return null;
+    return name && who ? { name, who, last: last || '' } : null;
+  }
+  const m = line.match(/^([^:—–]{2,60}?)\s*(?::|—|–| - )\s*(.+)$/);
+  return m ? { name: m[1].trim(), who: m[2].trim(), last: '' } : null;
 }
 
 export function parseGuide(text) {
   const out = { recap: '', characters: [] };
   if (!text) return out;
-  const clean = text.replace(/\*\*/g, '').replace(/\r/g, '');
-  const ci = clean.search(/^\s*CHARACTERS\s*:/im);
-  const recapPart = ci >= 0 ? clean.slice(0, ci) : clean;
-  out.recap = recapPart.replace(/^\s*RECAP\s*:\s*/im, '').trim();
-  if (ci >= 0) {
-    const lines = clean.slice(ci).split('\n').slice(1);
-    for (const raw of lines) {
-      const line = raw.replace(/^\s*[-*\d.)]+\s*/, '').trim();
-      if (!line.includes('|')) continue;
-      const [name, who, last] = line.split('|').map((s) => s.trim());
-      if (name && who && name.length < 60) out.characters.push({ name, who, last: last || '' });
-    }
+  const clean = text.replace(/\r/g, '').trim();
+  const cm = clean.match(CHAR_HEAD);
+  const ci = cm ? cm.index : -1;
+  let recapPart = ci >= 0 ? clean.slice(0, ci) : clean;
+  const rm = recapPart.match(RECAP_HEAD);
+  if (rm) recapPart = recapPart.slice(rm.index + rm[0].length);
+  const charPart = ci >= 0 ? clean.slice(ci + cm[0].length) : '';
+  // Without a CHARACTERS heading, a trailing block of "Name | ..." lines is still the guide.
+  const lines = (ci >= 0 ? charPart : recapPart).split('\n');
+  const recapLines = [];
+  for (const raw of lines) {
+    const c = raw.includes('|') || ci >= 0 ? parseCharacterLine(raw) : null;
+    if (c && c.name.length < 60) out.characters.push(c);
+    else if (ci < 0) recapLines.push(raw);
   }
+  if (ci < 0) recapPart = recapLines.join('\n');
+  out.recap = recapPart.replace(/\*\*|__/g, '').replace(/^#+\s*/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   return out;
 }
 
@@ -133,19 +156,34 @@ async function generateWithSearchFallback(args) {
   }
 }
 
+// A recap can come back empty: the reply was cut off by the token limit
+// (thinking models spend tokens before writing), blocked as recitation of
+// published text, or the model wrote nothing usable. Each retry changes what
+// most likely caused it.
 export async function fetchGuide({ apiKey, model, show, ep, signal, onStatus }) {
-  const { text, sources, searchWidget, searched, model: usedModel, fellBack } = await generateWithSearchFallback({
-    onStatus,
-    apiKey,
-    model,
-    system: GUIDE_SYSTEM,
-    parts: [{ text: guidePrompt(show, ep) }],
-    temperature: 0.2,
-    maxOutputTokens: 1500,
-    signal,
-  });
-  const guide = parseGuide(text);
-  if (!guide.recap && !guide.characters.length) throw new Error('The model returned no recap. Check the show name.');
+  const base = { apiKey, model, system: GUIDE_SYSTEM, temperature: 0.2, maxOutputTokens: 4000, signal, onStatus };
+  const attempts = [
+    () => generateWithSearchFallback({ ...base, parts: [{ text: guidePrompt(show, ep) }] }),
+    (prev) => {
+      onStatus?.('The first answer came back empty. Asking again…');
+      const extra = prev?.finishReason === 'RECITATION' ? ' Write everything in your own words; do not quote or closely paraphrase published summaries.' : '';
+      return geminiGenerateResilient({ ...base, thinking: 'minimal', temperature: 0.6, maxOutputTokens: 6000, parts: [{ text: guidePrompt(show, ep) + extra }] }).then((r) => ({ ...r, searched: false }));
+    },
+  ];
+  let res = null;
+  let guide = { recap: '', characters: [] };
+  for (const run of attempts) {
+    res = await run(res);
+    guide = parseGuide(res.text);
+    if (guide.recap || guide.characters.length) break;
+  }
+  if (!guide.recap && !guide.characters.length) {
+    const why = { MAX_TOKENS: 'it ran out of room', RECITATION: "Google's copyright filter blocked it", SAFETY: "Google's safety filter blocked it" }[res?.finishReason] || 'it returned an empty answer';
+    const err = new Error(`Gemini couldn't write this recap (${why}). Tap Get recap to try again, or check the show name.`);
+    err.empty = true;
+    throw err;
+  }
+  const { sources = [], searchWidget = '', searched, model: usedModel, fellBack } = res;
   return { ...guide, sources, searchWidget, searched, model: usedModel, fellBack, show, ep, createdAt: Date.now() };
 }
 

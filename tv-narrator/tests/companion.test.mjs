@@ -131,3 +131,13 @@ test('overloaded model retries then falls back to a lighter model', async () => 
     globalThis.setTimeout = realTimeout;
   }
 });
+
+test('parseGuide handles markdown headings, tables and bullets', () => {
+  const md = `## **Recap**\nGaladriel fights Sauron.\n\n### Characters\n| Name | Who | Last seen |\n|---|---|---|\n| Galadriel | Elf commander | In Eregion |\n- **Elrond** — her ally, a half-elf lord`;
+  const g = parseGuide(md);
+  assert.equal(g.recap, 'Galadriel fights Sauron.');
+  assert.deepEqual(g.characters.map((c) => c.name), ['Galadriel', 'Elrond']);
+  const bare = parseGuide('Just a recap paragraph.\nAna | Lead | Home');
+  assert.equal(bare.recap, 'Just a recap paragraph.');
+  assert.equal(bare.characters[0].name, 'Ana');
+});
