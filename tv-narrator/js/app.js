@@ -418,13 +418,17 @@ async function loadGuide(force) {
   if (!g) {
     recapKeyFailed = false;
     try {
-      g = await fetchGuide({ apiKey, model: settings.model, show, ep });
+      g = await fetchGuide({ apiKey, model: settings.model, show, ep, onStatus: (m) => ($('recap-meta').textContent = m) });
       guideCache.set(show, ep, g);
       noteCall('recap');
     } catch (err) {
       if (isKeyError(err)) {
         recapKeyFailed = true;
         $('recap-meta').textContent = `Google rejected the saved key (${keyTail(apiKey)}). Open Settings, paste a fresh key from aistudio.google.com/apikey, and the recap will load.`;
+        return;
+      }
+      if ([500, 502, 503, 504].includes(err.status)) {
+        $('recap-meta').textContent = 'Google\'s Gemini servers are overloaded right now. I tried again and tried lighter models too. This usually clears in a few minutes: tap Get recap to try again.';
         return;
       }
       $('recap-meta').textContent =
@@ -468,7 +472,8 @@ function renderGuide(g) {
   }
   const before = Number(g.ep.episode) === 1 ? (Number(g.ep.season) === 1 ? 'the premise' : `season ${g.ep.season - 1}`) : `${episodeLabel({ season: g.ep.season, episode: g.ep.episode - 1 })}`;
   const basis = g.demo ? ' Offline demo.' : g.searched === false ? " Written from Gemini's own knowledge without web search (your key's free tier doesn't include it), so recent seasons may be thin or off." : '';
-  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${basis}`;
+  const lighter = g.fellBack ? ` Made with the lighter ${g.model} model because the main one was busy; tap Refresh recap later for a fuller one.` : '';
+  $('recap-meta').textContent = `${g.show}: everything through ${before}, ready for ${episodeLabel(g.ep)}.${basis}${lighter}`;
   for (const c of g.characters) {
     const li = document.createElement('li');
     const b = document.createElement('button');
@@ -569,7 +574,7 @@ async function detectShow() {
   const rec = typed ? watchLog.get(typed) : watchLog.recent(1)[0];
   const hint = rec ? { show: rec.show, season: rec.season, episode: rec.episode } : typed ? { show: typed } : null;
   try {
-    const d = await detectFromAudio({ apiKey, model: settings.model, samples: engine.getLatest(seconds), hint });
+    const d = await detectFromAudio({ apiKey, model: settings.model, samples: engine.getLatest(seconds), hint, onStatus: (m) => ($('detect-result').textContent = m) });
     noteCall('detect');
     if (!d.show) {
       out.textContent = "I couldn't tell what's playing. Try again during a stretch of dialogue, or type it in.";
@@ -585,7 +590,7 @@ async function detectShow() {
     out.textContent = `Looks like ${d.show}${ep}${title} (${d.confidence} confidence${d.reason ? `: ${d.reason.replace(/[.!]+$/, '')}` : ''}).${missing} Check it, then press Get recap.`;
     announce(out.textContent);
   } catch (err) {
-    out.textContent = isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : `Detection failed: ${err.message}`;
+    out.textContent = isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : [500, 502, 503, 504].includes(err.status) ? 'Google\'s Gemini servers are busy right now. Try again in a few minutes.' : `Detection failed: ${err.message}`;
   } finally {
     btn.disabled = false;
   }
@@ -639,7 +644,7 @@ async function ask(kind) {
     recentAnswers.push(text);
     deliver(text, 'ASK');
   } catch (err) {
-    deliver(isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : `Sorry, that didn't work. ${err.message}`, 'ASK');
+    deliver(isKeyError(err) ? 'Google rejected the saved key. Paste a fresh key in Settings.' : [500, 502, 503, 504].includes(err.status) ? 'Google\'s Gemini servers are busy right now. Try again in a few minutes.' : `Sorry, that didn't work. ${err.message}`, 'ASK');
   } finally {
     askBusy = false;
     btn.classList.remove('busy');

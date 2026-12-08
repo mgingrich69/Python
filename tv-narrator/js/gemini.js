@@ -91,3 +91,49 @@ export async function checkKey(apiKey, signal) {
   } catch {}
   return { ok: false, status: res.status, message: msg || `HTTP ${res.status}` };
 }
+
+// Models tried, in order, when the chosen one is overloaded or unavailable.
+// Each model has its own capacity and free-tier quota.
+export const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite'];
+const OVERLOADED = new Set([500, 502, 503, 504]);
+const RETRY_DELAYS_MS = [1500, 4000];
+
+const sleep = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t);
+      reject(new DOMException('Aborted', 'AbortError'));
+    });
+  });
+
+// geminiGenerate with retries for temporary overload (503 and friends) and a
+// fallback to lighter models. 429 on a search call is left to the caller,
+// which retries without search; 429 without search moves to the next model.
+export async function geminiGenerateResilient({ onStatus, ...args }) {
+  const first = args.model || DEFAULT_MODEL;
+  const models = [first, ...FALLBACK_MODELS.filter((m) => m !== first)];
+  let lastErr;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await geminiGenerate({ ...args, model });
+        return { ...res, model, fellBack: i > 0 };
+      } catch (err) {
+        lastErr = err;
+        if (err.name === 'AbortError') throw err;
+        if (OVERLOADED.has(err.status) && attempt < RETRY_DELAYS_MS.length) {
+          onStatus?.(`Google is busy. Trying again in ${Math.round(RETRY_DELAYS_MS[attempt] / 1000)} seconds…`);
+          await sleep(RETRY_DELAYS_MS[attempt], args.signal);
+          continue;
+        }
+        const tryNext = OVERLOADED.has(err.status) || err.status === 404 || (err.status === 429 && !args.search);
+        if (!tryNext || i === models.length - 1) throw err;
+        onStatus?.(`${model} is busy. Trying ${models[i + 1]}…`);
+        break;
+      }
+    }
+  }
+  throw lastErr;
+}

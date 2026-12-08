@@ -105,3 +105,29 @@ test('cleanKey strips paste junk', () => {
   const q = new Error('Gemini 429: quota'); q.status = 429;
   assert.ok(!isKeyError(q));
 });
+
+import { geminiGenerateResilient } from '../js/gemini.js';
+test('overloaded model retries then falls back to a lighter model', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => realTimeout(fn, 0);
+  globalThis.fetch = async (url) => {
+    const model = decodeURIComponent(url.split('/models/')[1].split(':')[0]);
+    calls.push(model);
+    if (model === 'gemini-flash-latest') return new Response(JSON.stringify({ error: { message: 'high demand' } }), { status: 503 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
+  };
+  const notes = [];
+  try {
+    const r = await geminiGenerateResilient({ apiKey: 'k', model: 'gemini-flash-latest', parts: [{ text: 'hi' }], onStatus: (m) => notes.push(m) });
+    assert.equal(r.text, 'ok');
+    assert.equal(r.model, 'gemini-flash-lite-latest');
+    assert.ok(r.fellBack);
+    assert.deepEqual(calls, ['gemini-flash-latest', 'gemini-flash-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest']);
+    assert.equal(notes.length, 3);
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+  }
+});

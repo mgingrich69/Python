@@ -2,7 +2,7 @@
 // "Who's that?" / "What just happened?" answers, automatic name reminders,
 // and a per-show watch log.
 
-import { geminiGenerate, audioPart } from './gemini.js';
+import { geminiGenerateResilient, audioPart } from './gemini.js';
 import { normalizeWords } from './cues.js';
 
 export function episodeLabel({ season, episode }) {
@@ -126,15 +126,16 @@ export class GuideCache {
 // the model's own knowledge, and the result is marked so the app can say so.
 async function generateWithSearchFallback(args) {
   try {
-    return { ...(await geminiGenerate({ ...args, search: true })), searched: true };
+    return { ...(await geminiGenerateResilient({ ...args, search: true })), searched: true };
   } catch (err) {
     if (err.status !== 429 && err.status !== 400 && err.status !== 403) throw err;
-    return { ...(await geminiGenerate({ ...args, search: false })), searched: false };
+    return { ...(await geminiGenerateResilient({ ...args, search: false })), searched: false };
   }
 }
 
-export async function fetchGuide({ apiKey, model, show, ep, signal }) {
-  const { text, sources, searchWidget, searched } = await generateWithSearchFallback({
+export async function fetchGuide({ apiKey, model, show, ep, signal, onStatus }) {
+  const { text, sources, searchWidget, searched, model: usedModel, fellBack } = await generateWithSearchFallback({
+    onStatus,
     apiKey,
     model,
     system: GUIDE_SYSTEM,
@@ -145,7 +146,7 @@ export async function fetchGuide({ apiKey, model, show, ep, signal }) {
   });
   const guide = parseGuide(text);
   if (!guide.recap && !guide.characters.length) throw new Error('The model returned no recap. Check the show name.');
-  return { ...guide, sources, searchWidget, searched, show, ep, createdAt: Date.now() };
+  return { ...guide, sources, searchWidget, searched, model: usedModel, fellBack, show, ep, createdAt: Date.now() };
 }
 
 // ---------------------------------------------------------------- ask buttons
@@ -169,11 +170,12 @@ export function guideContext(guide) {
   return `Story so far:\n${guide.recap || '(none)'}\n\nCharacter guide:\n${chars || '(none)'}`;
 }
 
-export async function askAboutClip({ apiKey, model, kind, samples, show, ep, guide, recent = [], signal }) {
+export async function askAboutClip({ apiKey, model, kind, samples, show, ep, guide, recent = [], signal, onStatus }) {
   const k = ASK_KINDS[kind];
   const system = `You are a spoiler-careful TV companion. The viewer is watching ${show || 'a TV show'}${ep ? ` (${episodeLabel(ep)})` : ''} and forgot details from earlier episodes. You hear a microphone recording of the TV in a living room. Answer in plain spoken English, no lists, no markdown. If the clip does not let you answer, say so in one short sentence.${ep ? ' ' + spoilerLine(ep) : ''}`;
   const prior = recent.length ? `\n\nAlready told the viewer recently:\n${recent.map((r) => '- ' + r).join('\n')}` : '';
-  const { text } = await geminiGenerate({
+  const { text } = await geminiGenerateResilient({
+    onStatus,
     apiKey,
     model,
     system,
@@ -273,8 +275,8 @@ export function parseDetection(text) {
   };
 }
 
-export async function detectFromAudio({ apiKey, model, samples, hint, signal }) {
+export async function detectFromAudio({ apiKey, model, samples, hint, signal, onStatus }) {
   const parts = [audioPart(samples), { text: detectPrompt(hint) }];
-  const res = await generateWithSearchFallback({ apiKey, model, parts, temperature: 0.1, maxOutputTokens: 600, signal });
+  const res = await generateWithSearchFallback({ apiKey, model, parts, temperature: 0.1, maxOutputTokens: 600, signal, onStatus });
   return { ...parseDetection(res.text), searched: res.searched };
 }
