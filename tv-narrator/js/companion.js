@@ -189,16 +189,20 @@ export async function fetchGuide({ apiKey, model, show, ep, signal, onStatus }) 
 
 // ---------------------------------------------------------------- ask buttons
 
+// seconds: how much recent audio is sent. minSeconds: how much the app
+// waits for after listening starts before it asks.
 export const ASK_KINDS = {
   who: {
     label: "Who's that?",
-    seconds: 20,
-    task: 'Who is speaking or being talked about in this clip? Identify them from names and voices you hear, using the character guide. Say who they are and why they matter, in at most 2 short sentences (max 35 words).',
+    seconds: 75,
+    minSeconds: 25,
+    task: "Who is the character the viewer is most likely asking about: whoever is speaking or being talked about in the LAST 15 SECONDS of the clip. Use the whole clip to work out names (people address each other by name), voices, and the character guide. Say who they are and why they matter, in at most 2 short sentences (max 40 words). If you cannot be sure, give your best guess and say it is a guess, naming the one or two most likely characters from the guide; only say you can't tell if nobody speaks at all.",
   },
   what: {
     label: 'What just happened?',
-    seconds: 60,
-    task: 'Briefly explain what just happened in this clip and how it connects to earlier events in the guide, in at most 3 short sentences (max 50 words).',
+    seconds: 150,
+    minSeconds: 40,
+    task: 'Briefly explain what just happened in this clip, focusing on the last minute, and how it connects to earlier events in the guide, in at most 3 short sentences (max 60 words).',
   },
 };
 
@@ -208,18 +212,19 @@ export function guideContext(guide) {
   return `Story so far:\n${guide.recap || '(none)'}\n\nCharacter guide:\n${chars || '(none)'}`;
 }
 
-export async function askAboutClip({ apiKey, model, kind, samples, show, ep, guide, recent = [], signal, onStatus }) {
+export async function askAboutClip({ apiKey, model, kind, samples, show, ep, guide, recent = [], heard = '', signal, onStatus }) {
   const k = ASK_KINDS[kind];
   const system = `You are a spoiler-careful TV companion. The viewer is watching ${show || 'a TV show'}${ep ? ` (${episodeLabel(ep)})` : ''} and forgot details from earlier episodes. You hear a microphone recording of the TV in a living room. Answer in plain spoken English, no lists, no markdown. If the clip does not let you answer, say so in one short sentence.${ep ? ' ' + spoilerLine(ep) : ''}`;
+  const words = heard ? `\n\nSpeech-to-text of the last couple of minutes (may contain errors, useful for names):\n${heard}` : '';
   const prior = recent.length ? `\n\nAlready told the viewer recently:\n${recent.map((r) => '- ' + r).join('\n')}` : '';
   const { text } = await geminiGenerateResilient({
     onStatus,
     apiKey,
     model,
     system,
-    parts: [audioPart(samples), { text: `${guideContext(guide)}${prior}\n\n${k.task}` }],
+    parts: [audioPart(samples), { text: `The clip is the last ${Math.round(samples.length / 16000)} seconds.\n\n${guideContext(guide)}${words}${prior}\n\n${k.task}` }],
     temperature: 0.3,
-    maxOutputTokens: 400,
+    maxOutputTokens: 1200,
     signal,
   });
   return text.replace(/\s+/g, ' ').trim();

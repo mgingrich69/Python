@@ -608,10 +608,28 @@ $('btn-what').addEventListener('click', () => ask('what'));
 let lastHeard = '';
 let lastHeardAt = 0;
 
+// Final speech-to-text lines from the last few minutes, sent with questions
+// to help with names.
+const heardLog = [];
+function recentHeardText(ms = 150000) {
+  const cutoff = now() - ms;
+  while (heardLog.length && heardLog[0].t < cutoff) heardLog.shift();
+  return heardLog.map((h) => h.text).join(' ').slice(-1500);
+}
+
+let askWait = null;
 async function ask(kind) {
   primeSpeech();
-  if (askBusy) return;
   const k = ASK_KINDS[kind];
+  if (askWait) {
+    // A second tap while waiting means "ask now with what you have".
+    const w = askWait;
+    askWait = null;
+    clearInterval(w.timer);
+    $(w.kind === 'who' ? 'btn-who' : 'btn-what').classList.remove('busy');
+    if (w.kind === kind) return runAsk(kind);
+  }
+  if (askBusy) return;
   if (!engine.running) {
     deliver('Press Start listening first, so I can hear the show.', 'ASK');
     return;
@@ -620,6 +638,31 @@ async function ask(kind) {
     deliver(demoAnswer(kind), 'DEMO');
     return;
   }
+  if (engine.bufferedSeconds() < k.minSeconds) {
+    const btn = $(kind === 'who' ? 'btn-who' : 'btn-what');
+    btn.classList.add('busy');
+    const update = () => {
+      const left = Math.ceil(k.minSeconds - engine.bufferedSeconds());
+      if (left <= 0 || !engine.running) {
+        clearInterval(askWait.timer);
+        askWait = null;
+        btn.classList.remove('busy');
+        if (engine.running) runAsk(kind);
+        return;
+      }
+      showAnswer(`Listening for ${left} more seconds so I have enough to go on. Tap again to ask now.`, 'ASK', false);
+    };
+    askWait = { kind, timer: setInterval(update, 1000) };
+    update();
+    return;
+  }
+  return runAsk(kind);
+}
+
+async function runAsk(kind) {
+  const k = ASK_KINDS[kind];
+  $(kind === 'who' ? 'btn-who' : 'btn-what').classList.remove('busy');
+  if (askBusy) return;
   const seconds = Math.min(k.seconds, engine.bufferedSeconds());
   if (seconds < 3) {
     deliver('Give me a few seconds of the show first.', 'ASK');
@@ -629,7 +672,7 @@ async function ask(kind) {
   const btn = $(kind === 'who' ? 'btn-who' : 'btn-what');
   btn.classList.add('busy');
   btn.setAttribute('aria-busy', 'true');
-  showAnswer('Listening back…', 'ASK', false);
+  showAnswer(`Thinking about the last ${Math.round(seconds)} seconds…`, 'ASK', false);
   const started = now();
   try {
     const samples = engine.getLatest(seconds);
@@ -642,6 +685,8 @@ async function ask(kind) {
       ep: guide?.ep || currentEpisode(),
       guide,
       recent: recentAnswers.slice(-3),
+      heard: recentHeardText(),
+      onStatus: (m) => showAnswer(m, 'ASK', false),
     });
     noteCall(`${((now() - started) / 1000).toFixed(1)} s`);
     if (!text) throw new Error('No answer came back.');
@@ -672,6 +717,7 @@ function demoAnswer(kind) {
 
 transcriber.addEventListener('transcript', (e) => {
   const { text, isFinal } = e.detail;
+  if (isFinal && text.trim()) heardLog.push({ t: now(), text: text.trim() });
   lastHeard = text;
   lastHeardAt = now();
   $('phrase-heard').textContent = text;

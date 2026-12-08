@@ -3,7 +3,7 @@
 // to the model; nothing is written to disk or storage.
 
 export const BUFFER_RATE = 16000;
-const MAX_BUFFER_SEC = 60;
+const MAX_BUFFER_SEC = 180;
 export function rmsToDb(rms) {
   return rms > 1e-7 ? 20 * Math.log10(rms) : -140;
 }
