@@ -22,6 +22,7 @@ import {
   timeSince,
   episodeLabel,
   CharacterExtras,
+  RecentCharacters,
   findCharacter,
 } from './companion.js';
 
@@ -78,6 +79,7 @@ const live = new LiveListener(engine);
 const watchLog = new WatchLog();
 const guideCache = new GuideCache();
 const extras = new CharacterExtras();
+const recentChars = new RecentCharacters();
 const reminders = new NameReminders();
 
 let apiKey = localStorage.getItem(KEY_KEY) || sessionStorage.getItem(KEY_KEY) || '';
@@ -195,6 +197,7 @@ function updateNowWatching() {
   $('hint-key').classList.toggle('done', !needKey);
   $('hint-show').classList.toggle('done', !needShow);
   $('setup-hint').hidden = !needKey && !needShow;
+  renderRecent();
 }
 
 // ---------------------------------------------------------------- main loop
@@ -804,7 +807,46 @@ function endVoiceAsk() {
 
 // A character "Who's that?" identified who isn't in the list yet is added to
 // this episode's guide and remembered for later episodes of the show.
+function currentShow() {
+  return guide?.show || settings.show || '';
+}
+
+// Shows the latest identified characters under the answer box. A character
+// already in the guide uses the guide's bio.
+function noteRecentCharacter(character) {
+  const known = guide && findCharacter(guide.characters, character.name);
+  recentChars.note(currentShow(), known ? { name: known.name, who: known.who } : character);
+  renderRecent();
+}
+
+function renderRecent() {
+  const list = recentChars.list(currentShow()).slice(0, 5);
+  const ul = $('recent-chars');
+  ul.innerHTML = '';
+  for (const c of list) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    const n = document.createElement('span');
+    n.className = 'name';
+    n.textContent = c.name;
+    const t = document.createElement('span');
+    t.className = 'when muted small';
+    t.textContent = new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const w = document.createElement('span');
+    w.className = 'who';
+    w.textContent = c.who;
+    b.append(n, t, w);
+    b.setAttribute('aria-label', `${c.name}. ${c.who}`);
+    b.addEventListener('click', () => deliver(`${c.name}: ${c.who}.`, 'REMIND'));
+    li.append(b);
+    ul.append(li);
+  }
+  $('recent-box').hidden = !list.length;
+}
+
 function addSpottedCharacter(character, how = 'Spotted while watching') {
+  noteRecentCharacter(character);
   if (!guide || guide.demo || findCharacter(guide.characters, character.name)) return;
   const c = { ...character, last: `${how} ${episodeLabel(guide.ep)}`, added: true, ep: guide.ep };
   guide.characters.push(c);
@@ -839,7 +881,10 @@ transcriber.addEventListener('transcript', (e) => {
   phrase.onTranscript(text, isFinal);
   if (isFinal && settings.reminders && guide) {
     const r = reminders.check(text, now());
-    if (r) deliver(r.text, 'REMIND');
+    if (r) {
+      deliver(r.text, 'REMIND');
+      noteRecentCharacter(r.character);
+    }
   }
 });
 transcriber.addEventListener('status', (e) => {

@@ -161,3 +161,14 @@ test('findCharacter matches on name parts and extras never leak backwards', () =
   assert.equal(extras.mergeInto(early), 0);
   assert.equal(extras.mergeInto(later), 1);
 });
+
+import { RecentCharacters } from '../js/companion.js';
+test('recent characters are newest first, deduplicated and capped', () => {
+  const r = new RecentCharacters(new MemStorage(), 'x.', 3);
+  r.note('Show', { name: 'Galadriel', who: 'a' }, 1);
+  r.note('Show', { name: 'Elrond', who: 'b' }, 2);
+  r.note('Show', { name: 'Galadriel', who: 'a' }, 3);
+  r.note('Show', { name: 'Isildur', who: 'c' }, 4);
+  r.note('Show', { name: 'Durin', who: 'd' }, 5);
+  assert.deepEqual(r.list('show').map((c) => c.name), ['Durin', 'Isildur', 'Galadriel']);
+});

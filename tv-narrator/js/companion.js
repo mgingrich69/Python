@@ -273,6 +273,34 @@ export function findCharacter(characters, name) {
   return characters.find((c) => nameTokens(c.name).some((t) => want.includes(t))) || null;
 }
 
+// Characters identified while watching (Who's that?, questions, name
+// reminders), newest first, kept per show.
+export class RecentCharacters {
+  constructor(storage = globalThis.localStorage, prefix = 'tvn.recent.', max = 8) {
+    this.storage = storage;
+    this.prefix = prefix;
+    this.max = max;
+  }
+  key(show) {
+    return this.prefix + show.trim().toLowerCase();
+  }
+  list(show) {
+    if (!show) return [];
+    try {
+      return JSON.parse(this.storage.getItem(this.key(show))) || [];
+    } catch {
+      return [];
+    }
+  }
+  note(show, character, at = Date.now()) {
+    if (!show || !character?.name) return this.list(show);
+    const rest = this.list(show).filter((c) => !findCharacter([c], character.name));
+    const all = [{ name: character.name, who: character.who, at }, ...rest].slice(0, this.max);
+    this.storage.setItem(this.key(show), JSON.stringify(all));
+    return all;
+  }
+}
+
 // Characters added while watching, kept per show so they carry over to later
 // episodes (never to earlier ones).
 export class CharacterExtras {
