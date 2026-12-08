@@ -248,14 +248,19 @@ function frameLoop() {
 
 // ---------------------------------------------------------------- mic
 
-async function startListening() {
+let starting = null;
+function startListening() {
+  if (!starting) starting = doStartListening().finally(() => (starting = null));
+  return starting;
+}
+async function doStartListening() {
   banner(null);
   try {
     await engine.start();
   } catch (err) {
     const msg =
       err.name === 'NotAllowedError'
-        ? 'Microphone access was blocked. Allow it in the browser address bar, then try again.'
+        ? 'Microphone access was blocked. On iPhone Safari: tap aA in the address bar, Website Settings, Microphone, Allow. Then try again.'
         : err.name === 'NotFoundError'
           ? 'No microphone was found.'
           : `Could not start the microphone: ${err.message}`;
@@ -645,8 +650,9 @@ async function ask(kind) {
   }
   if (askBusy) return;
   if (!engine.running) {
-    deliver('Press Start listening first, so I can hear the show.', 'ASK');
-    return;
+    // Asking turns listening on; the wait below then gathers enough audio.
+    await startListening();
+    if (!engine.running) return;
   }
   if (!apiKey) {
     deliver(demoAnswer(kind), 'DEMO');
@@ -734,6 +740,7 @@ async function submitQuestion() {
   }
   questionBusy = true;
   $('btn-ask').disabled = true;
+  if (!engine.running) startListening();
   $('question').blur();
   showAnswer(`“${question}” Thinking…`, 'ASK', false);
   const started = now();

@@ -4,6 +4,7 @@
 
 export const BUFFER_RATE = 16000;
 const MAX_BUFFER_SEC = 180;
+const KEEP_MIC_MS = 15 * 60 * 1000;
 export function rmsToDb(rms) {
   return rms > 1e-7 ? 20 * Math.log10(rms) : -140;
 }
@@ -92,10 +93,23 @@ export class AudioEngine extends EventTarget {
       channelCount: 1,
     };
     if (deviceId) audio.deviceId = { exact: deviceId };
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
-    const track = this.stream.getAudioTracks()[0];
-    this.trackSettings = track.getSettings ? track.getSettings() : {};
-    track.addEventListener('ended', () => this.stop('Microphone disconnected'));
+    clearTimeout(this.releaseTimer);
+    const kept = this.keptStream;
+    this.keptStream = null;
+    const reuse = kept && kept.getAudioTracks().every((t) => t.readyState === 'live') && (!deviceId || deviceId === this.keptDeviceId);
+    if (reuse) {
+      // Reusing the stream from the last Stop avoids asking for microphone
+      // permission again, which phone browsers otherwise do.
+      this.stream = kept;
+      kept.getAudioTracks().forEach((t) => (t.enabled = true));
+    } else {
+      kept?.getTracks().forEach((t) => t.stop());
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+      this.keptDeviceId = deviceId;
+      const track = this.stream.getAudioTracks()[0];
+      this.trackSettings = track.getSettings ? track.getSettings() : {};
+      track.addEventListener('ended', () => (this.running ? this.stop('Microphone disconnected') : this.releaseMic()));
+    }
 
     this.ctx = new AudioContext();
     await this.ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url));
@@ -140,12 +154,28 @@ export class AudioEngine extends EventTarget {
     if (!this.running) return;
     this.running = false;
     if (this.node) this.node.port.onmessage = null;
-    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    // A plain Stop keeps the microphone stream, muted, for a while so the next
+    // Start doesn't ask for permission again. Errors release it at once.
+    if (this.stream) {
+      if (reason) this.stream.getTracks().forEach((t) => t.stop());
+      else {
+        this.stream.getAudioTracks().forEach((t) => (t.enabled = false));
+        this.keptStream = this.stream;
+        clearTimeout(this.releaseTimer);
+        this.releaseTimer = setTimeout(() => this.releaseMic(), KEEP_MIC_MS);
+      }
+    }
     if (this.ctx) this.ctx.close();
     this.ctx = this.stream = this.analyser = this.node = null;
     this.ring.clear();
     this.levelDb = -140;
     this.dispatchEvent(new CustomEvent('stop', { detail: { reason } }));
+  }
+
+  releaseMic() {
+    clearTimeout(this.releaseTimer);
+    this.keptStream?.getTracks().forEach((t) => t.stop());
+    this.keptStream = null;
   }
 
   bufferedSeconds() {
